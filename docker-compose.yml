@@ -1,0 +1,52 @@
+services:
+  hb-helper:
+    build: ./helper
+    container_name: hbui-helper
+    restart: unless-stopped
+    init: true
+    # Root, because hb needs it, but only with the capabilities a restore
+    # needs to read the backup and recreate original ownership/permissions.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, FSETID]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      HB_BACKUP_DIR: /backup
+      HB_RESTORE_DIR: /restore
+    volumes:
+      - ${HB_BINARY:-/usr/local/bin/hb}:/usr/local/bin/hb:ro
+      # Read-write because hb may take its lock / update its cache even for ls.
+      - ${HB_BACKUP_DIR:?Set HB_BACKUP_DIR in .env}:/backup
+      - ${HB_RESTORE_DIR:-/srv/hb-restore}:/restore
+      - hbui-sock:/run/hbui
+    # No ports are published. If your local backup directory holds a complete
+    # copy (no cache-size-limit), restores never need to download from your
+    # destinations and you can cut the helper off from the network entirely:
+    # network_mode: none
+
+  hb-web:
+    build: ./web
+    container_name: hbui-web
+    restart: unless-stopped
+    init: true
+    depends_on: [hb-helper]
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      UI_USER: ${UI_USER:-admin}
+      UI_PASSWORD: ${UI_PASSWORD:-}
+      UI_AUTH: ${UI_AUTH:-on}
+      HB_START_PATH: ${HB_START_PATH:-/}
+    volumes:
+      - hbui-sock:/run/hbui
+    ports:
+      # Localhost only by default: put it behind your reverse proxy,
+      # or change to e.g. "8088:8080" to reach it on your LAN.
+      - "${UI_BIND:-127.0.0.1:8088}:8080"
+
+volumes:
+  hbui-sock:

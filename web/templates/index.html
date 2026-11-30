@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HashBackup</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+</head>
+<body data-start="{{ start_path }}">
+  <header class="bar">
+    <h1>HashBackup</h1>
+    <button id="stats-btn" class="quiet" type="button">Backup stats</button>
+  </header>
+
+  <div class="layout">
+    <nav class="versions" aria-label="Backup versions">
+      <h2>Versions</h2>
+      <ol id="versions" class="timeline"><li class="muted">Loading versions…</li></ol>
+    </nav>
+
+    <main class="browser">
+      <div class="crumbs-row">
+        <nav id="crumbs" class="crumbs" aria-label="Folder path"></nav>
+        <button id="restore-here" class="primary" type="button">Restore this folder</button>
+      </div>
+      <p id="notice" class="notice" role="status" hidden></p>
+      <div class="table-wrap">
+        <table id="listing">
+          <thead>
+            <tr><th scope="col">Name</th><th scope="col" class="num">Size</th>
+                <th scope="col" class="date">Modified</th><th scope="col"><span class="sr">Restore</span></th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </main>
+
+    <aside class="jobs" aria-label="Restores">
+      <h2>Restores</h2>
+      <p class="hint">Files are restored into a new folder in your restore directory. Nothing in its original location is touched.</p>
+      <ul id="jobs" class="job-list"></ul>
+    </aside>
+  </div>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <h2>Restore a copy?</h2>
+      <p id="confirm-text"></p>
+      <div class="actions">
+        <button value="cancel" class="quiet">Cancel</button>
+        <button value="ok" class="primary">Restore</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="text-dialog" class="wide">
+    <form method="dialog">
+      <h2 id="text-title"></h2>
+      <pre id="text-body"></pre>
+      <div class="actions"><button class="quiet">Close</button></div>
+    </form>
+  </dialog>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
