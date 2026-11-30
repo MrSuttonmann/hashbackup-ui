@@ -74,7 +74,8 @@ function renderVersions() {
         onclick: () => { state.version = v.version; renderVersions(); loadDir(state.path); },
       },
         el("span", { class: "v", text: v.version === null ? "Latest" : `Version ${v.version}` }),
-        v.date ? el("span", { class: "d", text: v.date }) : null))));
+        v.date ? el("span", { class: "d", text: v.date }) : null,
+        v.details ? el("span", { class: "d", text: v.details }) : null))));
 }
 
 /* ---------- browsing ---------- */
