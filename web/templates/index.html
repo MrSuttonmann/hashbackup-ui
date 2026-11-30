@@ -15,20 +15,30 @@
   <div class="layout">
     <nav class="versions" aria-label="Backup versions">
       <h2>Versions</h2>
+      <label class="jump">
+        <span>Go to date</span>
+        <input id="jump-date" type="date">
+      </label>
       <ol id="versions" class="timeline"><li class="muted">Loading versions…</li></ol>
     </nav>
 
     <main class="browser">
       <div class="crumbs-row">
         <nav id="crumbs" class="crumbs" aria-label="Folder path"></nav>
-        <button id="restore-here" class="primary" type="button">Restore this folder</button>
+        <div class="tools">
+          <label class="compare">
+            <span>Compare with</span>
+            <select id="compare"><option value="">Off</option></select>
+          </label>
+          <button id="restore-here" class="primary" type="button">Restore this folder</button>
+        </div>
       </div>
       <p id="notice" class="notice" role="status" hidden></p>
       <div class="table-wrap">
         <table id="listing">
           <thead>
             <tr><th scope="col">Name</th><th scope="col" class="num">Size</th>
-                <th scope="col" class="date">Modified</th><th scope="col"><span class="sr">Restore</span></th></tr>
+                <th scope="col" class="date">Modified</th><th scope="col"><span class="sr">Actions</span></th></tr>
           </thead>
           <tbody></tbody>
         </table>
@@ -44,12 +54,27 @@
 
   <dialog id="confirm">
     <form method="dialog">
-      <h2>Restore a copy?</h2>
+      <h2 id="confirm-title"></h2>
       <p id="confirm-text"></p>
       <div class="actions">
         <button value="cancel" class="quiet">Cancel</button>
-        <button value="ok" class="primary">Restore</button>
+        <button id="confirm-ok" value="ok" class="primary"></button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="history" class="wide">
+    <form method="dialog">
+      <h2>History of <code id="history-path"></code></h2>
+      <p class="hint">Each row is a copy HashBackup saved when the file changed.</p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">Saved in</th><th scope="col" class="num">Size</th>
+            <th scope="col" class="date">Modified</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+          <tbody id="history-rows"></tbody>
+        </table>
+      </div>
+      <div class="actions"><button class="quiet">Close</button></div>
     </form>
   </dialog>
 

@@ -1,6 +1,12 @@
 # hb-ui: a browse-and-restore web UI for HashBackup
 
-A small web UI for an existing HashBackup setup. You can pick a backup version, browse its files and restore a file or folder into a scratch directory. It doesn't touch your backup jobs, destinations or config.
+A small web UI for an existing HashBackup setup. It doesn't touch your backup jobs, destinations or config. You can:
+
+- browse any backup version, or jump to the backup from a given date
+- see a file's history (every saved copy) and restore or download any of them
+- compare a folder between two versions to see what was added, removed or changed
+- restore files or folders into a scratch directory, cancel a running restore, and delete restored copies when you're done
+- download single files up to a size limit (50 MB by default) straight to your browser
 
 ## How it's put together
 
@@ -11,9 +17,11 @@ There are two containers that talk over a Unix socket in a private Docker volume
 | Runs as | root, with only `CHOWN DAC_OVERRIDE FOWNER FSETID` | uid 10001, no capabilities |
 | Can see | the hb binary (read-only), your backup dir, the restore dir | only the socket |
 | Ports | none | 8080 (published on `127.0.0.1:8088` by default) |
-| Does | runs `hb versions`, `stats`, `ls` and `get` | serves the UI and parses hb's output |
+| Does | runs `hb versions`, `stats`, `ls`, `ls -a` and `get` | serves the UI, parses hb's output, compares listings |
 
-The helper only accepts those four commands. Arguments are validated, hb is run without a shell, every command is pinned to `-c /backup`, and `hb get` always runs inside a new, empty folder under the restore directory. `--orig` is never passed, so a restore can't overwrite anything in place. Both containers have read-only root filesystems and `no-new-privileges`.
+The helper only accepts those commands. Arguments are validated, hb is run without a shell, every command is pinned to `-c /backup`, and `hb get` always runs inside a new, empty folder: a restore folder under the restore directory, or a private temp folder for a download, which is deleted straight after. `--orig` is never passed, so nothing is ever overwritten in place. The only things the helper deletes are restore folders it created itself, matched by name and checked to sit directly inside the restore directory. Both containers have read-only root filesystems and `no-new-privileges`.
+
+Downloads check the file's size with `hb ls` before fetching it, so an oversized file is refused before anything is pulled from B2. Set `DOWNLOAD_MAX_MB=0` to turn downloads off.
 
 Only one hb command runs at a time. While a restore is running, browsing returns "busy" until it finishes.
 
@@ -41,6 +49,8 @@ docker compose exec hb-helper hb ls -c /backup -l /etc | head -20
 A few things are worth knowing:
 
 - **Listing format.** The UI parses `hb ls -l` output. It expects lines that start with a mode string (`drwxr-xr-x …`) and end with the full path, and it falls back to plain `/path` lines. It handles `hb ls` being recursive or not. If folders come up empty, compare the output of the command above with what the UI shows.
+- **File history** uses `hb ls -a -l <file>`. Check it lists one line per saved copy: `docker compose exec hb-helper hb ls -c /backup -a -l /etc/hosts`. If a copy was saved in a version that `retain` has since pruned, the UI restores it from the next active version that still contains it.
+- **Compare** looks at one folder at a time. Open a subfolder to compare inside it.
 - **Passphrase-protected keys.** If your `key.conf` asks for a passphrase, hb can't prompt from inside the helper, so commands will fail. A key without a passphrase works.
 - **Remote fetches.** If you use `cache-size-limit`, restores download archive files from your destinations, so the helper keeps network access by default. If your local backup directory is a complete copy, uncomment `network_mode: none` in the compose file.
 - **The backup dir is mounted read-write** because hb may update its lock or cache even when listing. The helper never runs a command that changes the backup.

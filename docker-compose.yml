@@ -14,6 +14,9 @@ services:
     environment:
       HB_BACKUP_DIR: /backup
       HB_RESTORE_DIR: /restore
+      # Single files up to this size can be downloaded straight from the browser.
+      # Set to 0 to turn direct downloads off.
+      DOWNLOAD_MAX_MB: ${DOWNLOAD_MAX_MB:-50}
     volumes:
       - ${HB_BINARY:-/usr/local/bin/hb}:/usr/local/bin/hb:ro
       # Read-write because hb may take its lock / update its cache even for ls.

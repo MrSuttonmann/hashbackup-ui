@@ -5,20 +5,24 @@ hb-ui privileged helper.
 Runs as root (HashBackup needs it) and listens on a Unix socket shared only
 with the web container. It runs a fixed allowlist of HashBackup commands:
 
-    versions, stats, ls        read-only
-    get                        restore, always into a NEW folder under /restore
+    versions, stats, ls, ls -a      read-only
+    get                             restore, always into a NEW folder under /restore,
+                                    or into a private temp folder for a single-file download
 
 It never runs backup, retain, rm, config, dest or anything else, never uses a
-shell, and never restores to a file's original location.
+shell, and never restores to a file's original location. The only things it
+deletes are folders it created itself under /restore.
 """
 import json
 import os
 import re
 import secrets
+import shutil
 import signal
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 from datetime import datetime
 
@@ -29,15 +33,27 @@ SOCKET_PATH = os.environ.get("HB_SOCKET", "/run/hbui/helper.sock")
 MAX_LS_LINES = int(os.environ.get("HB_MAX_LS_LINES", "50000"))
 LS_TIMEOUT = int(os.environ.get("HB_LS_TIMEOUT", "180"))
 INFO_TIMEOUT = int(os.environ.get("HB_INFO_TIMEOUT", "120"))
+DOWNLOAD_TIMEOUT = int(os.environ.get("HB_DOWNLOAD_TIMEOUT", "600"))
+DOWNLOAD_MAX = int(float(os.environ.get("DOWNLOAD_MAX_MB", "50")) * 1024 * 1024)
 LOCK_WAIT = float(os.environ.get("HB_LOCK_WAIT", "3"))
 JOBS_DIR = os.path.join(RESTORE_ROOT, ".hbui-jobs")
+TMP_ROOT = os.path.join(RESTORE_ROOT, ".hbui-tmp")
 MAX_REQUEST = 64 * 1024
 JOB_ID_RE = re.compile(r"^[0-9a-f]{8}$")
+FOLDER_RE = re.compile(r"^\d{8}-\d{6}-(?:latest|v\d+)-[0-9a-f]{8}$")
+
+# Same long-listing format the web app parses; used here only to check a
+# file's type and size before a download.
+LS_LINE = re.compile(r"^\s*(?:\d+\s+)?([-dlcbps])[-rwxsStT]{9}[.+@]?\s+(.*?)\s(/.*)$")
+ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+NOTE_SUFFIX = re.compile(r"\s\(([a-z][a-z ]*)\)$")
 
 # One hb command at a time: avoids fighting over HashBackup's own lock and
 # stops the UI from piling work onto the server.
 HB_LOCK = threading.Lock()
 JOBS = {}
+PROCS = {}
+CANCELLED = set()
 JOBS_LOCK = threading.Lock()
 
 
@@ -74,6 +90,12 @@ def check_path(p):
     return "/" + "/".join(parts)
 
 
+def check_job_id(jid):
+    if not isinstance(jid, str) or not JOB_ID_RE.match(jid):
+        raise Refused("Unknown restore.")
+    return jid
+
+
 # ---------------------------------------------------------------- running hb
 
 def hb_env():
@@ -86,15 +108,19 @@ def hb_argv(cmd, *extra):
     return [HB_BIN, cmd, "-c", BACKUP_DIR, *extra]
 
 
+def version_args(version):
+    return [] if version is None else ["-r", str(version)]
+
+
 def acquire():
     if not HB_LOCK.acquire(timeout=LOCK_WAIT):
         raise Busy()
 
 
-def run_capture(argv, timeout, max_lines=0):
+def run_capture(argv, timeout, max_lines=0, cwd="/tmp"):
     timed_out = threading.Event()
     proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, cwd="/tmp", env=hb_env(),
+                            stderr=subprocess.STDOUT, cwd=cwd, env=hb_env(),
                             text=True, errors="replace")
 
     def on_timeout():
@@ -119,24 +145,90 @@ def run_capture(argv, timeout, max_lines=0):
             "truncated": truncated, "timed_out": timed_out.is_set()}
 
 
-def run_info(cmd):
+def locked(fn, *args, **kwargs):
     acquire()
     try:
-        return run_capture(hb_argv(cmd), INFO_TIMEOUT)
+        return fn(*args, **kwargs)
     finally:
         HB_LOCK.release()
+
+
+def run_info(cmd):
+    return locked(run_capture, hb_argv(cmd), INFO_TIMEOUT)
 
 
 def run_ls(version, path):
-    extra = ["-l"]
-    if version is not None:
-        extra += ["-r", str(version)]
-    extra.append(path)
+    return locked(run_capture, hb_argv("ls", "-l", *version_args(version), path),
+                  LS_TIMEOUT, MAX_LS_LINES)
+
+
+def run_history(path):
+    # -a lists every saved copy of the path, not just the one in one version.
+    return locked(run_capture, hb_argv("ls", "-a", "-l", path), LS_TIMEOUT, MAX_LS_LINES)
+
+
+# ---------------------------------------------------------------- downloads
+
+def file_size_in_backup(version, path):
+    """Size of a regular file in the backup, or None if it isn't one.
+    Caller holds HB_LOCK."""
+    res = run_capture(hb_argv("ls", "-l", *version_args(version), path), LS_TIMEOUT, 1000)
+    for line in res["lines"]:
+        m = LS_LINE.match(line.rstrip())
+        if not m:
+            continue
+        kind, middle, p = m.groups()
+        n = NOTE_SUFFIX.search(p)
+        if n:
+            p = p[:n.start()]
+        if p != path:
+            continue
+        if kind != "-":
+            return None
+        d = ISO_DATE.search(middle)
+        toks = (middle[:d.start()] if d else middle).split()
+        nums = [t for t in toks if t.isdigit()]
+        return int(nums[-1]) if nums else None
+    return None
+
+
+def run_download(version, path, wfile):
+    if DOWNLOAD_MAX <= 0:
+        raise Refused("Direct downloads are turned off. Use Restore instead.")
     acquire()
+    tmp = None
     try:
-        return run_capture(hb_argv("ls", *extra), LS_TIMEOUT, MAX_LS_LINES)
+        size = file_size_in_backup(version, path)
+        if size is None:
+            raise Refused("Only single files can be downloaded. Use Restore for folders and links.")
+        if size > DOWNLOAD_MAX:
+            raise Refused(f"This file is over the {DOWNLOAD_MAX // (1024 * 1024)} MB download limit. "
+                          "Use Restore instead.")
+        os.makedirs(TMP_ROOT, mode=0o700, exist_ok=True)
+        tmp = tempfile.mkdtemp(dir=TMP_ROOT)
+        res = run_capture(hb_argv("get", *version_args(version), path), DOWNLOAD_TIMEOUT, cwd=tmp)
+        if res["timed_out"]:
+            raise Refused("HashBackup took too long to fetch this file.")
+        if res["code"] != 0:
+            tail = [l for l in res["lines"] if l.strip()][-3:]
+            raise Refused("hb get failed: " + " / ".join(tail))
+        found = [os.path.join(r, f) for r, _, fs in os.walk(tmp) for f in fs]
+        name = os.path.basename(path)
+        if (len(found) != 1 or os.path.islink(found[0]) or not os.path.isfile(found[0])
+                or os.path.basename(found[0]) != name):
+            raise Refused("hb didn't restore a single file for this path. Use Restore instead.")
+        real_size = os.path.getsize(found[0])
+        if real_size > DOWNLOAD_MAX:
+            raise Refused("This file is over the download limit. Use Restore instead.")
+        header = {"ok": True, "name": name, "size": real_size}
+        wfile.write(json.dumps(header).encode() + b"\n")
+        with open(found[0], "rb") as f:
+            shutil.copyfileobj(f, wfile, 256 * 1024)
+        wfile.flush()
     finally:
         HB_LOCK.release()
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- restores
@@ -153,6 +245,7 @@ def save_job(job):
 
 
 def load_jobs():
+    shutil.rmtree(TMP_ROOT, ignore_errors=True)  # leftovers from interrupted downloads
     if not os.path.isdir(JOBS_DIR):
         return
     for name in os.listdir(JOBS_DIR):
@@ -195,33 +288,75 @@ def start_restore(version, path):
 
 
 def restore_worker(job, target):
-    extra = []
-    if job["version"] is not None:
-        extra += ["-r", str(job["version"])]
-    extra.append(job["path"])
+    jid = job["id"]
+    code, status = None, "failed"
     try:
-        with open(job_file(job["id"], "log"), "w") as logf:
+        with open(job_file(jid, "log"), "w") as logf:
             # Run from the new empty folder so hb get restores into it.
             # --orig is deliberately never passed.
-            proc = subprocess.run(hb_argv("get", *extra), stdin=subprocess.DEVNULL,
-                                  stdout=logf, stderr=subprocess.STDOUT,
-                                  cwd=target, env=hb_env())
-        code = proc.returncode
-        status = "done" if code == 0 else "failed"
+            proc = subprocess.Popen(hb_argv("get", *version_args(job["version"]), job["path"]),
+                                    stdin=subprocess.DEVNULL, stdout=logf,
+                                    stderr=subprocess.STDOUT, cwd=target, env=hb_env())
+            with JOBS_LOCK:
+                PROCS[jid] = proc
+            code = proc.wait()
+        if jid in CANCELLED:
+            status = "cancelled"
+        else:
+            status = "done" if code == 0 else "failed"
     except Exception as e:  # noqa: BLE001
-        log(f"restore {job['id']} crashed: {e}")
-        code, status = None, "failed"
+        log(f"restore {jid} crashed: {e}")
     finally:
         HB_LOCK.release()
     with JOBS_LOCK:
+        PROCS.pop(jid, None)
+        CANCELLED.discard(jid)
         job.update(status=status, code=code, finished=now())
         save_job(job)
-    log(f"restore {job['id']} {status} (exit {code})")
+    log(f"restore {jid} {status} (exit {code})")
+
+
+def cancel_job(jid):
+    with JOBS_LOCK:
+        job = JOBS.get(jid)
+        proc = PROCS.get(jid)
+        if not job:
+            raise Refused("Unknown restore.")
+        if job["status"] != "running" or proc is None:
+            raise Refused("That restore isn't running.")
+        CANCELLED.add(jid)
+    proc.terminate()
+    threading.Timer(10, lambda: proc.poll() is None and proc.kill()).start()
+    return {"cancelling": True}
+
+
+def delete_job(jid):
+    with JOBS_LOCK:
+        job = JOBS.get(jid)
+        if not job:
+            raise Refused("Unknown restore.")
+        if job["status"] == "running":
+            raise Refused("Cancel the restore before deleting it.")
+        folder = job.get("folder", "")
+        if not FOLDER_RE.match(folder):
+            raise Refused("That restore's folder name doesn't look like one hb-ui created; leaving it alone.")
+        root = os.path.realpath(RESTORE_ROOT)
+        target = os.path.realpath(os.path.join(RESTORE_ROOT, folder))
+        if os.path.dirname(target) != root:
+            raise Refused("That restore's folder isn't inside the restore directory; leaving it alone.")
+        if os.path.lexists(target):
+            shutil.rmtree(target)  # does not follow symlinks
+        for ext in ("json", "log"):
+            try:
+                os.unlink(job_file(jid, ext))
+            except FileNotFoundError:
+                pass
+        JOBS.pop(jid, None)
+    log(f"deleted restore {jid} ({folder})")
+    return {"deleted": True}
 
 
 def get_job(jid):
-    if not isinstance(jid, str) or not JOB_ID_RE.match(jid):
-        raise Refused("Unknown restore.")
     with JOBS_LOCK:
         job = dict(JOBS.get(jid) or {})
     if not job:
@@ -244,19 +379,29 @@ def list_jobs():
 
 # ---------------------------------------------------------------- server
 
-def dispatch(req):
+def dispatch(req, wfile):
+    """Returns a reply dict, or None if the command wrote its own reply."""
     cmd = req.get("cmd")
     if cmd in ("versions", "stats"):
         return run_info(cmd)
     if cmd == "ls":
         return run_ls(check_version(req.get("version")), check_path(req.get("path")))
+    if cmd == "history":
+        return run_history(check_path(req.get("path")))
+    if cmd == "download":
+        run_download(check_version(req.get("version")), check_path(req.get("path")), wfile)
+        return None
     if cmd == "restore":
         return {"job": start_restore(check_version(req.get("version")),
                                      check_path(req.get("path")))}
     if cmd == "jobs":
-        return {"jobs": list_jobs()}
+        return {"jobs": list_jobs(), "download_max": DOWNLOAD_MAX}
     if cmd == "job":
-        return {"job": get_job(req.get("id"))}
+        return {"job": get_job(check_job_id(req.get("id")))}
+    if cmd == "cancel":
+        return cancel_job(check_job_id(req.get("id")))
+    if cmd == "delete":
+        return delete_job(check_job_id(req.get("id")))
     raise Refused("That command isn't allowed.")
 
 
@@ -269,7 +414,10 @@ class Handler(socketserver.StreamRequestHandler):
             req = json.loads(raw)
             if not isinstance(req, dict):
                 raise Refused("Malformed request.")
-            reply = {"ok": True, **dispatch(req)}
+            result = dispatch(req, self.wfile)
+            if result is None:
+                return
+            reply = {"ok": True, **result}
         except Busy:
             reply = {"ok": False, "busy": True,
                      "error": "HashBackup is busy with another command, "
@@ -278,10 +426,15 @@ class Handler(socketserver.StreamRequestHandler):
             reply = {"ok": False, "error": str(e)}
         except ValueError:
             reply = {"ok": False, "error": "Malformed request."}
+        except (BrokenPipeError, ConnectionResetError):
+            return
         except Exception as e:  # noqa: BLE001
             log(f"error: {e!r}")
             reply = {"ok": False, "error": f"Helper error: {e}"}
-        self.wfile.write(json.dumps(reply).encode() + b"\n")
+        try:
+            self.wfile.write(json.dumps(reply).encode() + b"\n")
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):

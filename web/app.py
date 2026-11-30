@@ -9,6 +9,7 @@ import re
 import socket
 import threading
 import time
+from urllib.parse import quote
 
 from flask import Flask, Response, jsonify, render_template, request
 
@@ -289,10 +290,8 @@ def stats():
     return jsonify(text="\n".join(reply["lines"]), failed=bool(hb_failed(reply)))
 
 
-@app.get("/api/ls")
-def ls():
-    version = parse_version(request.args.get("version"))
-    path = norm_path(request.args.get("path") or "/")
+def get_listing(version, path):
+    """Immediate children of path in a version, via the cache when possible."""
     hit = cache_get(version, path)
     if hit is None:
         reply = call_helper({"cmd": "ls", "version": version, "path": path})
@@ -306,8 +305,116 @@ def ls():
                "truncated": reply["truncated"], "recursive": recursive}
         cache_put(version, path, hit)
     kids, _ = children_of(hit["entries"], path)
-    return jsonify(path=path, version=version, entries=kids, truncated=hit["truncated"],
-                   messages=tail(hit["other"], 6) if not kids else [])
+    return kids, hit["truncated"], hit["other"]
+
+
+@app.get("/api/ls")
+def ls():
+    version = parse_version(request.args.get("version"))
+    path = norm_path(request.args.get("path") or "/")
+    kids, truncated, other = get_listing(version, path)
+    return jsonify(path=path, version=version, entries=kids, truncated=truncated,
+                   messages=tail(other, 6) if not kids else [])
+
+
+def _order(v):
+    return float("inf") if v is None else v
+
+
+@app.get("/api/compare")
+def compare():
+    """Changes in one folder between two versions (this folder only, not recursive)."""
+    path = norm_path(request.args.get("path") or "/")
+    a, b = parse_version(request.args.get("a")), parse_version(request.args.get("b"))
+    old, new = sorted((a, b), key=_order)
+    if old == new:
+        raise HelperError("Pick two different versions to compare.", 400)
+    old_kids, t1, _ = get_listing(old, path)
+    new_kids, t2, _ = get_listing(new, path)
+    before = {e["name"]: e for e in old_kids}
+    after = {e["name"]: e for e in new_kids}
+    changes = []
+    for name in set(before) | set(after):
+        o, n = before.get(name), after.get(name)
+        if o and not n:
+            changes.append({**o, "change": "removed", "version": old})
+        elif n and not o:
+            changes.append({**n, "change": "added", "version": new})
+        else:
+            differs = any(o.get(k) != n.get(k) for k in ("type", "size", "date", "target"))
+            if o.get("saved_in") is not None and n.get("saved_in") is not None:
+                differs = differs or o["saved_in"] != n["saved_in"]
+            # Folders are listed so you can drill in; their own timestamps change too
+            # often to be a useful "changed" signal.
+            if n["type"] == "dir":
+                changes.append({**n, "change": "changed" if differs else None, "version": new})
+            elif differs:
+                changes.append({**n, "change": "changed", "version": new})
+    changes.sort(key=lambda e: (e["type"] != "dir", e["name"].casefold()))
+    return jsonify(path=path, old=old, new=new, entries=changes, truncated=t1 or t2)
+
+
+@app.get("/api/history")
+def history():
+    path = norm_path(request.args.get("path") or "/")
+    if path == "/":
+        raise HelperError("Pick a file to see its history.", 400)
+    reply = call_helper({"cmd": "history", "path": path})
+    if hb_failed(reply):
+        raise HelperError("hb ls -a failed: " + " / ".join(tail(reply["lines"], 4)))
+    copies = {}
+    for raw in reply["lines"]:
+        entries, _ = parse_ls([raw])
+        e = entries.get(path)
+        if e and e.get("saved_in") is not None:
+            copies[e["saved_in"]] = e
+    rows = [{**e, "saved_in": v} for v, e in sorted(copies.items(), reverse=True)]
+    return jsonify(path=path, copies=rows, truncated=reply["truncated"])
+
+
+@app.post("/api/download")
+def download():
+    body = request.get_json(silent=True) or {}
+    version = parse_version(body.get("version"))
+    path = norm_path(body.get("path"))
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(660)
+        s.connect(SOCKET_PATH)
+        s.sendall(json.dumps({"cmd": "download", "version": version, "path": path}).encode() + b"\n")
+        f = s.makefile("rb")
+        header = json.loads(f.readline() or b"{}")
+    except (FileNotFoundError, ConnectionRefusedError):
+        s.close()
+        raise HelperError("Can't reach the helper container. Check that hb-helper is running.", 503)
+    except (socket.timeout, ValueError):
+        s.close()
+        raise HelperError("The helper didn't answer the download request.")
+    if not header.get("ok"):
+        s.close()
+        raise HelperError(header.get("error", "The helper refused the download."),
+                          409 if header.get("busy") else 400)
+    size = int(header["size"])
+
+    def stream():
+        left = size
+        try:
+            while left > 0:
+                chunk = f.read(min(256 * 1024, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+                yield chunk
+        finally:
+            f.close()
+            s.close()
+
+    name = header.get("name") or "download"
+    ascii_name = re.sub(r'[^A-Za-z0-9._ -]', "_", name) or "download"
+    return Response(stream(), mimetype="application/octet-stream", headers={
+        "Content-Length": str(size),
+        "Content-Disposition": f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}",
+    })
 
 
 @app.post("/api/restore")
@@ -322,9 +429,20 @@ def restore():
 
 @app.get("/api/jobs")
 def jobs():
-    return jsonify(jobs=call_helper({"cmd": "jobs"}, timeout=10)["jobs"])
+    reply = call_helper({"cmd": "jobs"}, timeout=10)
+    return jsonify(jobs=reply["jobs"], download_max=reply.get("download_max", 0))
 
 
 @app.get("/api/jobs/<jid>")
 def job(jid):
     return jsonify(call_helper({"cmd": "job", "id": jid}, timeout=10)["job"])
+
+
+@app.post("/api/jobs/<jid>/cancel")
+def cancel(jid):
+    return jsonify(call_helper({"cmd": "cancel", "id": jid}, timeout=10))
+
+
+@app.post("/api/jobs/<jid>/delete")
+def delete(jid):
+    return jsonify(call_helper({"cmd": "delete", "id": jid}, timeout=120))
