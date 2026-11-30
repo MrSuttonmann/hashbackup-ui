@@ -55,10 +55,10 @@ async function loadVersions() {
   try {
     const data = await api("/api/versions");
     state.versions = data.versions;
-    if (!data.versions.length && data.raw.length) {
-      list.replaceChildren(el("li", { class: "muted", text: "Couldn't read the version list. Use Backup stats to see hb's output." }));
-    }
     renderVersions();
+    if (!data.versions.length) {
+      list.append(el("li", { class: "muted note-li", text: "Couldn't read the list of older versions from hb versions." }));
+    }
   } catch (e) {
     list.replaceChildren(el("li", { class: "muted", text: e.message }));
   }
@@ -131,15 +131,24 @@ async function loadDir(path) {
   }
 }
 
+function humanSize(s) {
+  if (s == null || !/^\d+$/.test(s)) return s ?? "";
+  let n = Number(s), u = 0;
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  while (n >= 1024 && u < units.length - 1) { n /= 1024; u++; }
+  return u === 0 ? `${n} B` : `${n.toFixed(n < 10 ? 1 : 0)} ${units[u]}`;
+}
+
 function row(e) {
   const nameCell = el("td", {}, el("span", { class: "name" }, icon(e.type),
     e.type === "dir"
       ? el("button", { type: "button", class: "link", text: e.name, onclick: () => loadDir(e.path) })
       : el("span", { text: e.name }),
+    e.note ? el("span", { class: "tag", text: e.note }) : null,
     e.target ? el("span", { class: "target", text: "→ " + e.target }) : null));
   return el("tr", { class: "t-" + e.type },
     nameCell,
-    el("td", { class: "num", text: e.type === "dir" ? "" : (e.size ?? "") }),
+    el("td", { class: "num", text: e.type === "dir" ? "" : humanSize(e.size), title: e.size && /^\d+$/.test(e.size) ? `${e.size} bytes` : null }),
     el("td", { class: "date", text: e.date ?? "" }),
     el("td", { class: "act" },
       el("button", { type: "button", text: "Restore", "aria-label": `Restore ${e.name}`, onclick: () => confirmRestore(e.path) })));

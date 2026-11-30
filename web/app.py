@@ -69,8 +69,13 @@ def tail(lines, n=15):
 
 # ---------------------------------------------------------------- parsing hb output
 
-# Long listing, e.g.  -rw-r--r--  root  root  158  2026-11-01 02:00:00  /etc/hosts
-MODE_LINE = re.compile(r"^([-dlcbps])[-rwxsStT]{9}[.+@]?\s+(.*?)\s(/.*)$")
+# Long listing as hb prints it, e.g.
+#   992 drwxr-xr-x 1 0 0 0 2024-02-10 19:35:43 2026-08-08 23:27:35 /usr
+#   992 lrwxrwxrwx 1 0 0 33 2026-08-08 05:58:06 2026-08-08 23:27:55 /vmlinuz -> boot/vmlinuz-6.12
+#   992 drwxrwxrwt 1 0 0 0 2026-08-08 23:27:32 2026-08-08 23:27:35 /tmp (partial)
+# The leading backup version is optional so a plain ls -l style line also parses.
+MODE_LINE = re.compile(r"^\s*(?:(\d+)\s+)?([-dlcbps])[-rwxsStT]{9}[.+@]?\s+(.*?)\s(/.*)$")
+NOTE_SUFFIX = re.compile(r"\s\(([a-z][a-z ]*)\)$")
 PLAIN_PATH = re.compile(r"^(/.*)$")
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?")
 SIZE_TOKEN = re.compile(r"^\d[\d.,]*[KMGTP]?i?B?$", re.I)
@@ -104,13 +109,18 @@ def parse_ls(lines):
         line = raw.rstrip()
         m = MODE_LINE.match(line)
         if m:
-            kind, middle, path = m.groups()
+            ver, kind, middle, path = m.groups()
+            note = None
+            n = NOTE_SUFFIX.search(path)
+            if n:
+                note, path = n.group(1), path[:n.start()]
             target = None
             if kind == "l" and " -> " in path:
                 path, target = path.split(" -> ", 1)
             size, when = parse_details(middle)
-            entries[path.rstrip("/") or "/"] = {"type": KINDS.get(kind, "file"),
-                                                "size": size, "date": when, "target": target}
+            entries[path.rstrip("/") or "/"] = {"type": KINDS.get(kind, "file"), "size": size,
+                                                "date": when, "target": target, "note": note,
+                                                "saved_in": int(ver) if ver else None}
             continue
         m = PLAIN_PATH.match(line)
         if m:
@@ -137,7 +147,8 @@ def children_of(entries, d):
             cur = out.get(child, {})
             out[child] = {"name": name, "path": child,
                           "type": cur.get("type") if cur.get("type") == "dir" else e.get("type"),
-                          "size": e.get("size"), "date": e.get("date"), "target": e.get("target")}
+                          "size": e.get("size"), "date": e.get("date"), "target": e.get("target"),
+                          "note": e.get("note"), "saved_in": e.get("saved_in")}
     for e in out.values():
         e["type"] = e.get("type") or "file"
     ordered = sorted(out.values(), key=lambda e: (e["type"] != "dir", e["name"].casefold()))

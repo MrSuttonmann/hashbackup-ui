@@ -137,6 +137,8 @@ td.act button { padding: 0.2rem 0.6rem; font-size: 0.85rem; }
 .icon { width: 1rem; flex: none; color: var(--muted); }
 .t-dir .icon { color: var(--accent); }
 .target { color: var(--muted); font-size: 0.85rem; overflow-wrap: anywhere; }
+.tag { font-size: 0.75rem; color: var(--warn-ink); background: var(--warn-bg); border-radius: 4px; padding: 0 0.35rem; }
+.note-li { font-size: 0.82rem; margin-top: 0.5rem; }
 .placeholder td { color: var(--muted); padding: 1.5rem 1rem; }
 
 .job-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
