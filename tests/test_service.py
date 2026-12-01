@@ -236,7 +236,7 @@ def test_save_settings_errors_and_success(tmp_path):
     good = svc.save_settings({"overdue_hours": 30})
     assert good["saved"] is True and good["settings"]["overdue_hours"] == 30
     assert settings_mod.load(str(tmp_path / "settings.json"))["overdue_hours"] == 30
-    assert svc.get_settings()["overdue_hours"] == 30
+    assert svc.get_settings()["settings"]["overdue_hours"] == 30
 
 
 def test_save_settings_redacts_and_wakes(tmp_path, monkeypatch):
@@ -266,7 +266,7 @@ def test_save_settings_storage_error(tmp_path, monkeypatch):
     svc = make(tmp_path)
     out = svc.save_settings({"overdue_hours": 30})
     assert out == {"saved": False, "errors": {"_": "Can't save settings: disk full"}}
-    assert svc.get_settings()["overdue_hours"] == 26 and not svc._wake.is_set()
+    assert svc.get_settings()["settings"]["overdue_hours"] == 26 and not svc._wake.is_set()
 
 
 def test_save_settings_rejects_non_object(tmp_path):
@@ -281,6 +281,47 @@ def test_test_sends_to_targets(tmp_path):
     assert [t["id"] for t in out["targets"]] == ["t1", "t2"] and out["pings"][0]["ok"] is True
     out = svc.test("t2")
     assert [t["id"] for t in out["targets"]] == ["t2"]
+
+
+def test_save_and_test_dont_wait_for_a_running_check(tmp_path):
+    write_settings(tmp_path, targets=[TARGET])
+    entered, release = threading.Event(), threading.Event()
+    inner = FakeHelper(hours_ago=1)
+
+    def slow_helper(req):
+        entered.set()
+        release.wait(10)
+        return inner(req)
+    svc = make(tmp_path, slow_helper)
+    t = threading.Thread(target=svc.check_once, daemon=True)
+    t.start()
+    try:
+        assert entered.wait(2)
+        done = {}
+
+        def act():
+            done["save"] = svc.save_settings({"overdue_hours": 30})
+            done["test"] = svc.test("t1")
+        worker = threading.Thread(target=act, daemon=True)
+        worker.start()
+        worker.join(1)
+        assert not worker.is_alive(), "save_settings/test blocked behind check_once"
+        assert done["save"]["saved"] is True and done["test"]["targets"][0]["ok"] is True
+        assert t.is_alive()  # the check really was still running
+    finally:
+        release.set()
+        t.join(5)
+    assert not t.is_alive()
+
+
+def test_status_reports_raw_error_but_health_is_sanitised(tmp_path):
+    write_settings(tmp_path, fail_checks=1)
+    raw = "ERROR: can't open /srv/backup/hb.db"
+    svc = make(tmp_path, FakeHelper(versions_reply={"ok": True, "lines": [raw], "code": 1}))
+    svc.check_once()
+    assert svc.status()["last_error"] == raw
+    code, body = svc.health()
+    assert code == 503 and body["last_error"] == "HashBackup couldn't be read"
 
 
 def test_run_forever_wakes_on_save(tmp_path):
@@ -394,7 +435,8 @@ def test_control_socket_commands(tmp_path):
         st = _ask(path, {"cmd": "status"})
         assert st["ok"] is True and st["status"] == "ok" and st["active"] == []
         gs = _ask(path, {"cmd": "get_settings"})
-        assert gs["ok"] is True and gs["targets"][0]["id"] == "t1" and "url" not in gs["targets"][0]
+        assert gs["ok"] is True and set(gs) == {"ok", "settings"}
+        assert gs["settings"]["targets"][0]["id"] == "t1" and "url" not in gs["settings"]["targets"][0]
         bad = _ask(path, {"cmd": "save_settings", "changes": {"overdue_hours": 0}})
         assert bad["ok"] is True and bad["saved"] is False and "overdue_hours" in bad["errors"]
         good = _ask(path, {"cmd": "save_settings", "changes": {"overdue_hours": 30}})

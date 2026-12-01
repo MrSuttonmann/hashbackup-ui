@@ -99,8 +99,10 @@ def _load_state(path):
 
 class Service:
     """Owns settings and state. ``self.settings`` and ``self.state`` are only
-    ever replaced, never mutated, so readers can take a snapshot without the
-    lock; the lock serialises checks, saves and test sends."""
+    ever replaced, never mutated, so readers (status, test sends, a running
+    check) work on a snapshot. ``_check_lock`` serialises checks and
+    ``_settings_lock`` serialises saves; they are separate so a save never
+    waits minutes behind a slow helper call."""
 
     def __init__(self, data_dir, call_helper, notify_factory=senders.apprise_notifier,
                  pinger=senders.ping, clock=lambda: datetime.now(timezone.utc)):
@@ -113,7 +115,8 @@ class Service:
         self.settings = settings.load(self.settings_path)
         self.state = _load_state(self.state_path)
         self.last_ping = None
-        self._lock = threading.Lock()
+        self._check_lock = threading.Lock()
+        self._settings_lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
 
@@ -132,7 +135,7 @@ class Service:
         return reply, None
 
     def check_once(self):
-        with self._lock:
+        with self._check_lock:
             try:
                 self._check()
             except Exception as e:  # noqa: BLE001 - the loop must keep running
@@ -186,16 +189,19 @@ class Service:
     def status(self):
         state = self.state
         _, body = monitor.health(state, self.settings, self.clock())
+        # The control socket only answers hb-web, so it gets hb's raw error
+        # text; /health keeps the sanitised form.
+        body["last_error"] = state.get("last_error")
         return {**body, "active": [k for k in _ACTIVE if state.get(k)],
                 "last_ping": copy.deepcopy(self.last_ping), "pending": len(state["pending"])}
 
     def get_settings(self):
-        return settings.public_view(self.settings)
+        return {"settings": settings.public_view(self.settings)}
 
     def save_settings(self, changes):
         if not isinstance(changes, dict):
             return {"saved": False, "errors": {"_": "Settings changes must be an object."}}
-        with self._lock:
+        with self._settings_lock:
             try:
                 merged, errors = settings.validate(changes, self.settings, settings.apprise_valid)
             except Exception as e:  # noqa: BLE001 - e.g. apprise failing to import
@@ -214,8 +220,7 @@ class Service:
         return {"saved": True, "settings": settings.public_view(merged)}
 
     def test(self, target_id=None):
-        with self._lock:
-            return senders.test_all(self.settings, self.notify_factory, self.pinger, target_id)
+        return senders.test_all(self.settings, self.notify_factory, self.pinger, target_id)
 
 
 # ---------------------------------------------------------------- control socket
