@@ -22,7 +22,7 @@ There are three containers. hb-web and hb-alerts each talk to hb-helper over a U
 | Ports | none | 8080 (published on `127.0.0.1:8088` by default) | 8081 (published on `127.0.0.1:8089` by default) |
 | Does | runs `hb versions`, `stats`, `ls`, `ls -a`, `get` and `jobs` | serves the UI, parses hb's output, compares listings | checks how recent the last backup is, sends notifications and pings, serves `/health` |
 
-The helper only accepts those commands. Arguments are validated, hb is run without a shell, every command is pinned to `-c /backup`, and `hb get` always runs inside a new, empty folder: a restore folder under the restore directory, or a private temp folder for a download, which is deleted straight after. `--orig` is never passed, so nothing is ever overwritten in place. The only things the helper deletes are restore folders it created itself, matched by name and checked to sit directly inside the restore directory. Both containers have read-only root filesystems and `no-new-privileges`.
+The helper only accepts those commands. Arguments are validated, hb is run without a shell, every command is pinned to `-c /backup`, and `hb get` always runs inside a new, empty folder: a restore folder under the restore directory, or a private temp folder for a download, which is deleted straight after. `--orig` is never passed, so nothing is ever overwritten in place. The only things the helper deletes are restore folders it created itself, matched by name and checked to sit directly inside the restore directory. All three containers have read-only root filesystems and `no-new-privileges`.
 
 Downloads check the file's size with `hb ls` before fetching it, so an oversized file is refused before anything is pulled from a remote destination. Set `DOWNLOAD_MAX_MB=0` to turn downloads off.
 
@@ -59,7 +59,19 @@ To build the images yourself instead, run `docker compose up -d --build`. Pin a 
 
 Then open `http://127.0.0.1:8088` (or put it behind your reverse proxy) and log in with `UI_USER` / `UI_PASSWORD`.
 
+`UI_AUTH=off` turns off the UI's own login, so if you also put `UI_BIND` on a LAN address, anything that can reach that address, including any other container on the host, can browse and restore without logging in. Keep `UI_AUTH` on, or keep the UI on localhost behind your reverse proxy.
+
 Restored files land in `HB_RESTORE_DIR/<date>-<version>-<id>/` on the host with their original ownership. They're usually root-owned, so use `sudo` to copy them where you need them. Restore logs are kept in `HB_RESTORE_DIR/.hbui-jobs/`.
+
+### Upgrading from 1.0
+
+1.1 adds a third container, hb-alerts, and the compose file is what starts it, so pulling new images alone isn't enough:
+
+1. Get the new `docker-compose.yml` from this repo and replace yours. If you changed yours, carry your changes across.
+2. Optionally add `ALERTS_BIND` from the new `.env.example` to your `.env` (it defaults to `127.0.0.1:8089`).
+3. Run `docker compose pull && docker compose up -d`.
+
+hb-alerts sends nothing until you set up notifications or pings in Settings.
 
 ## Environment variables
 
@@ -112,7 +124,7 @@ These aren't in `.env.example`. To change one, add it to the service's `environm
 
 Like the uid check on the helper, `HB_ALERTS_UID` and `HB_WEB_UID` assume containers aren't user-namespace remapped differently from one another.
 
-All three containers read `HB_SOCKET` (the Unix socket to the helper). hb-web and hb-alerts also read `ALERTS_SOCKET` (`/run/hbui-alerts/alerts.sock`), hb-alerts reads `ALERTS_DATA` (`/data`, where its settings and state live), and the helper reads `HB_BIN`, `HB_BACKUP_DIR` and `HB_RESTORE_DIR` for paths inside the container. The compose file sets these to match its mounts, so leave them alone. Note that inside the helper, `HB_BACKUP_DIR` and `HB_RESTORE_DIR` are the container paths `/backup` and `/restore`, not the host paths from `.env`.
+All three containers read `HB_SOCKET` (the Unix socket to the helper, `/run/hbui/helper.sock`). hb-web and hb-alerts also read `ALERTS_SOCKET` (`/run/hbui-alerts/alerts.sock`), hb-alerts reads `ALERTS_DATA` (`/data`, where its settings and state live), and the helper reads `HB_BIN`, `HB_BACKUP_DIR` and `HB_RESTORE_DIR` for paths inside the container. Their built-in defaults match the compose file's mounts (the compose file also sets `HB_BACKUP_DIR` and `HB_RESTORE_DIR` explicitly), so leave them alone. Note that inside the helper, `HB_BACKUP_DIR` and `HB_RESTORE_DIR` are the container paths `/backup` and `/restore`, not the host paths from `.env`.
 
 ## First-run checks
 

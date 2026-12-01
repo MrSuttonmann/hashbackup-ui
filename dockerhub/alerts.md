@@ -4,7 +4,7 @@
 
 The backup watcher in hb-ui, a browse-and-restore UI for an existing HashBackup setup. It runs alongside [`mrsuttonmann/hb-ui-helper`](https://hub.docker.com/r/mrsuttonmann/hb-ui-helper) and [`mrsuttonmann/hb-ui-web`](https://hub.docker.com/r/mrsuttonmann/hb-ui-web).
 
-It asks the helper for `hb versions` every few minutes and works out how old your newest backup is. It can send a notification (through [Apprise](https://github.com/caronc/apprise/wiki)) when a backup is overdue, when hb can't be read, and when a restore finishes. It can also ping a heartbeat URL (Healthchecks, Uptime Kuma and similar) after each check, and it serves `GET /health` on port 8081 for monitors that poll. Everything is configured in the hb-ui web UI's Settings screen, not with environment variables.
+It asks the helper for `hb versions` every 15 minutes by default and works out how old your newest backup is. It can send a notification (through [Apprise](https://github.com/caronc/apprise/wiki)) when a backup is overdue, when hb can't be read, and when a restore finishes. It can also ping a heartbeat URL (Healthchecks, Uptime Kuma and similar) after each check, and it serves `GET /health` on port 8081 for monitors that poll. Everything is configured in the hb-ui web UI's Settings screen, not with environment variables.
 
 It runs as uid 10002 with no capabilities and a read-only root filesystem. It can't see your backup, the hb binary or the restore folder, and the helper only lets it run `hb versions` and list restore jobs. It sits on its own Docker network so it can't reach the web UI. Restore notifications leave out file paths unless you turn that on.
 
@@ -22,7 +22,7 @@ The compose file starts hb-alerts with the other two. The [README](https://githu
 
 ## Tags
 
-`latest`, `1`, `1.0`, `1.0.0` and so on, plus `sha-<commit>` for every build. Images are built for amd64 and arm64.
+`latest`, `1`, `1.1`, `1.1.0` and so on (this image starts at 1.1.0), plus `sha-<commit>` for every build. Images are built for amd64 and arm64.
 
 ## License
 

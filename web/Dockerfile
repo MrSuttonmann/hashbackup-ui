@@ -1,5 +1,8 @@
 FROM python:3.12-slim
-RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin hbui
+# The alerts socket directory is created owned by hb-alerts (10002), so the
+# shared hbui-alerts-sock volume gets that ownership whichever container
+# starts first and mounts it.
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin hbui  && mkdir -p /run/hbui-alerts  && chown 10002:10002 /run/hbui-alerts
 WORKDIR /app
 COPY web/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
