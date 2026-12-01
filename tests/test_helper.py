@@ -24,12 +24,34 @@ def test_other_uids_full_access():
     assert allowed("restore", 10001) and allowed("delete", 0) and allowed("restore", None)
 
 
-def test_tz_info(monkeypatch):
+def _zoneinfo(tmp_path, monkeypatch, *names):
+    for name in names:
+        f = tmp_path.joinpath(*name.split("/"))
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"TZif")
+    monkeypatch.setattr(hbhelper, "ZONEINFO_DIR", str(tmp_path))
+
+
+def test_tz_info(monkeypatch, tmp_path):
+    _zoneinfo(tmp_path, monkeypatch, "Europe/London")
     monkeypatch.setenv("TZ", "Europe/London")
     assert tz_info()["tz"] == "Europe/London" and isinstance(tz_info()["utc_offset"], int)
 
 
-def test_versions_reply_has_tz(monkeypatch):
+def test_tz_info_only_reports_zones_the_helper_has(monkeypatch, tmp_path):
+    _zoneinfo(tmp_path, monkeypatch, "Europe/London")
+    for tz in ("Europe/Paris", "../../etc/passwd", "/etc/localtime", "Europe"):
+        monkeypatch.setenv("TZ", tz)
+        info = tz_info()
+        assert info["tz"] is None and isinstance(info["utc_offset"], int)
+    monkeypatch.setenv("TZ", ":Europe/London")
+    assert tz_info()["tz"] == "Europe/London"
+    monkeypatch.delenv("TZ")
+    assert tz_info()["tz"] is None
+
+
+def test_versions_reply_has_tz(monkeypatch, tmp_path):
+    _zoneinfo(tmp_path, monkeypatch, "UTC")
     monkeypatch.setattr(hbhelper, "run_info", lambda cmd: {"lines": []})
     monkeypatch.setenv("TZ", "UTC")
     reply = hbhelper.dispatch({"cmd": "versions"}, None)
@@ -47,7 +69,8 @@ def test_socket_refuses_alerts_uid(monkeypatch):
     try:
         c = socket.socket(socket.AF_UNIX)
         c.connect(path)
-        c.sendall(json.dumps({"cmd": "restore", "version": None, "path": "/x"}).encode() + b"\n")
+        # A disallowed command that would change nothing even if it ran.
+        c.sendall(json.dumps({"cmd": "delete", "id": "zzzzzzzz"}).encode() + b"\n")
         reply = json.loads(c.makefile().readline())
         c.close()
     finally:

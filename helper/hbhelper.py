@@ -2,8 +2,9 @@
 """
 hb-ui privileged helper.
 
-Runs as root (HashBackup needs it) and listens on a Unix socket shared only
-with the web container. It runs a fixed allowlist of HashBackup commands:
+Runs as root (HashBackup needs it) and listens on a Unix socket shared with
+hb-web and hb-alerts; what each caller may run is decided by its uid. It
+runs a fixed allowlist of HashBackup commands:
 
     versions, stats, ls, ls -a      read-only
     get                             restore, always into a NEW folder under /restore,
@@ -39,6 +40,7 @@ INFO_TIMEOUT = int(os.environ.get("HB_INFO_TIMEOUT", "120"))
 DOWNLOAD_TIMEOUT = int(os.environ.get("HB_DOWNLOAD_TIMEOUT", "600"))
 DOWNLOAD_MAX = int(float(os.environ.get("DOWNLOAD_MAX_MB", "50")) * 1024 * 1024)
 LOCK_WAIT = float(os.environ.get("HB_LOCK_WAIT", "3"))
+ZONEINFO_DIR = "/usr/share/zoneinfo"
 JOBS_DIR = os.path.join(RESTORE_ROOT, ".hbui-jobs")
 TMP_ROOT = os.path.join(RESTORE_ROOT, ".hbui-tmp")
 MAX_REQUEST = 64 * 1024
@@ -164,13 +166,23 @@ def run_info(cmd):
     return locked(run_capture, hb_argv(cmd), INFO_TIMEOUT)
 
 
+def zone_name():
+    """TZ as a zone name, only if this container has that zone. Otherwise
+    (unset, a POSIX rule string, or a zone missing here) None, and consumers
+    fall back to the UTC offset, which is what the helper's clock really uses."""
+    name = (os.environ.get("TZ") or "").lstrip(":")
+    parts = name.split("/")
+    if not name or name.startswith("/") or any(p in ("", ".", "..") for p in parts):
+        return None
+    return name if os.path.isfile(os.path.join(ZONEINFO_DIR, *parts)) else None
+
+
 def tz_info():
     """The helper's time zone. `hb versions` prints local times, so callers
     need this to turn them into UTC."""
     if hasattr(time, "tzset"):
         time.tzset()
-    return {"tz": os.environ.get("TZ") or None,
-            "utc_offset": int(time.localtime().tm_gmtoff or 0)}
+    return {"tz": zone_name(), "utc_offset": int(time.localtime().tm_gmtoff or 0)}
 
 
 def run_ls(version, path):
@@ -424,8 +436,11 @@ def dispatch(req, wfile):
 
 
 def allowed(cmd, uid):
-    """Whether the peer with this uid may run cmd. Unknown uid (None) is not
-    restricted, so a platform without SO_PEERCRED behaves as before."""
+    """Whether the peer with this uid may run cmd. Only the hb-alerts uid is
+    restricted. uid None means this platform has no SO_PEERCRED (see
+    peer_uid), so callers can't be told apart and keep the full command set,
+    as before uid checks existed; a failed lookup never gets here, because
+    the handler refuses it."""
     if uid is not None and uid == ALERTS_UID:
         return cmd in ALERTS_COMMANDS
     return True
@@ -497,7 +512,8 @@ def main():
     if os.path.exists(SOCKET_PATH):
         os.unlink(SOCKET_PATH)
     server = Server(SOCKET_PATH, Handler)
-    # The socket lives in a volume shared only with the web container.
+    # The socket lives in a volume shared with hb-web and hb-alerts. Anyone who
+    # can reach it may connect; access is enforced by the peer's uid (allowed()).
     os.chmod(SOCKET_PATH, 0o666)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log(f"listening on {SOCKET_PATH}; backup dir {BACKUP_DIR}; restores go to {RESTORE_ROOT}")
