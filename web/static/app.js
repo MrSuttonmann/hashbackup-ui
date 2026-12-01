@@ -402,6 +402,378 @@ function showLog(id) {
   showTextDialog("Restore log", async () => (await api("/api/jobs/" + encodeURIComponent(id))).log);
 }
 
+/* ---------- times ---------- */
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+// hb's local "YYYY-MM-DD HH:MM[:SS]" as "1 Dec 2026 02:00"; anything else as given.
+function localDate(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::\d{2})?$/.exec((s || "").trim());
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 12) return s ?? "";
+  return `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]} ${m[4]}:${m[5]}`;
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+function agoSeconds(sec) {
+  if (sec < 45) return "just now";
+  if (sec < 3600) return plural(Math.max(1, Math.round(sec / 60)), "minute") + " ago";
+  if (sec < 48 * 3600) return plural(Math.round(sec / 3600), "hour") + " ago";
+  return plural(Math.round(sec / 86400), "day") + " ago";
+}
+
+// A UTC ISO string from Python's isoformat(), relative to now.
+function ago(iso) {
+  const t = Date.parse(String(iso || "").replace(/(\.\d{3})\d+/, "$1"));
+  return Number.isNaN(t) ? "" : agoSeconds(Math.max(0, (Date.now() - t) / 1000));
+}
+
+function hoursAgo(h) {
+  if (h < 1) return agoSeconds(h * 3600);
+  if (h < 48) return plural(Number(h.toFixed(1)), "hour") + " ago";
+  return plural(Math.round(h / 24), "day") + " ago";
+}
+
+function setNotice(n, text) {
+  n.hidden = !text;
+  n.textContent = text || "";
+}
+
+/* ---------- status dialog ---------- */
+const ALERT_STATUS = { ok: "OK", overdue: "Overdue", error: "Can't read HashBackup", unknown: "Not checked yet" };
+const ACTIVE_TEXT = { overdue: "No recent backup (overdue)", error: "Can't read HashBackup" };
+
+async function showStatus() {
+  const d = $("#status-dialog");
+  setNotice($("#status-overdue"), "");
+  $("#status-backup").replaceChildren(el("p", { class: "muted", text: "Loading…" }));
+  $("#status-alerts").replaceChildren();
+  if (!d.open) d.showModal();
+  try {
+    const data = await api("/api/status");
+    renderStatus(data);
+  } catch (e) {
+    $("#status-backup").replaceChildren(el("p", { class: "notice error", text: e.message }));
+  }
+}
+
+function renderStatus(data) {
+  const b = data.backup || {};
+  const newest = b.newest;
+  const overdue = data.overdue_hours != null && newest && newest.age_hours != null
+    && newest.age_hours > data.overdue_hours;
+  setNotice($("#status-overdue"), overdue
+    ? `No backup for ${Math.round(newest.age_hours)} hours (limit ${data.overdue_hours}). The last one was v${newest.version}.`
+    : "");
+
+  const backup = $("#status-backup");
+  if (b.error) {
+    backup.replaceChildren(el("p", { class: "notice", text: b.error }));
+  } else if (!newest) {
+    backup.replaceChildren(el("p", { class: "muted", text: "No backups yet." }));
+  } else {
+    const parts = [`v${newest.version}`];
+    if (newest.date) {
+      parts.push(localDate(newest.date) + (newest.age_hours != null ? ` (${hoursAgo(newest.age_hours)})` : ""));
+    }
+    if (newest.duration) parts.push(`took ${newest.duration}`);
+    backup.replaceChildren(
+      el("p", { class: "kv" }, el("span", { class: "k", text: "Newest backup" }), el("span", { text: parts.join(" · ") })),
+      el("h3", { text: "Recent backups" }),
+      el("div", { class: "table-wrap" }, el("table", {},
+        el("thead", {}, el("tr", {}, ...["Version", "Started", "Took", "Files", "Added"].map((h, i) =>
+          el("th", { scope: "col", class: i >= 3 ? "num" : i === 1 ? "date" : null, text: h })))),
+        el("tbody", {}, ...(b.recent || []).map((r) => el("tr", {},
+          el("td", { class: "v", text: `v${r.version}` }),
+          el("td", { class: "date", text: localDate(r.date) }),
+          el("td", { text: r.duration ?? "" }),
+          el("td", { class: "num", text: r.files ?? "" }),
+          el("td", { class: "num", text: humanSize(r.space) })))))));
+  }
+
+  const box = $("#status-alerts");
+  const a = data.alerts;
+  if (!a) {
+    box.replaceChildren(el("p", { class: "notice error", text: data.alerts_error || "Alerts aren't available." }));
+    return;
+  }
+  const kids = [el("p", { text: `Status: ${ALERT_STATUS[a.status] || a.status}`
+    + (a.last_check_utc ? ` · last checked ${ago(a.last_check_utc)}` : "") })];
+  if (a.active && a.active.length) {
+    kids.push(el("p", { class: "bad", text: "Active alerts: " + a.active.map((k) => ACTIVE_TEXT[k] || k).join(", ") }));
+  }
+  if (a.last_error) kids.push(el("p", { class: "muted", text: "Last error:" }), el("pre", { text: a.last_error }));
+  if (a.last_ping) {
+    kids.push(el("p", { text: a.last_ping.ok
+      ? `Last ping: sent ${ago(a.last_ping.at)}`
+      : `Last ping: failed ${ago(a.last_ping.at)}` + (a.last_ping.error ? ` (${a.last_ping.error})` : "") }));
+  }
+  box.replaceChildren(...kids);
+}
+
+/* ---------- settings dialog ---------- */
+const NUM_FIELDS = { overdue_hours: "#set-overdue", check_minutes: "#set-check", fail_checks: "#set-fail" };
+const PING_FIELDS = {
+  ping_url: { input: "#set-ping", clear: "#set-ping-clear" },
+  fail_ping_url: { input: "#set-fail-ping", clear: "#set-fail-ping-clear" },
+};
+const settingsUI = {
+  saved: null,          // public view from hb-alerts (redacted targets and pings)
+  pending: [],          // notification URLs added but not saved yet
+  removed: new Set(),   // saved target ids marked for removal
+  cleared: new Set(),   // ping fields the user cleared
+  errors: {},           // last 400 errors map
+  results: {},          // target id -> test result
+  busy: false,
+};
+
+function settingsMessage(error, info) {
+  setNotice($("#settings-error"), error);
+  setNotice($("#settings-info"), info);
+}
+
+function settingsEnabled(on) {
+  $("#settings-fields").disabled = !on;
+  for (const id of ["#set-test-notify", "#set-test-ping", "#set-save"]) $(id).disabled = !on || settingsUI.busy;
+}
+
+async function showSettings() {
+  const d = $("#settings-dialog");
+  Object.assign(settingsUI, { saved: null, pending: [], removed: new Set(), cleared: new Set(), errors: {}, results: {}, busy: false });
+  settingsMessage("", "");
+  $("#settings-note").textContent = "Loading…";
+  $("#set-target-new").value = "";
+  clearPingResults();
+  settingsEnabled(false);
+  if (!d.open) d.showModal();
+  try {
+    const data = await api("/api/alerts/settings");
+    fillSettings(data.settings || data);
+    $("#settings-note").textContent = "";
+    settingsEnabled(true);
+  } catch (e) {
+    $("#settings-note").textContent = "";
+    $("#set-targets").replaceChildren();
+    settingsMessage(e.message, "");
+  }
+}
+
+function fillSettings(s) {
+  settingsUI.saved = s;
+  $("#set-name").value = s.name ?? "";
+  for (const [k, sel] of Object.entries(NUM_FIELDS)) $(sel).value = s[k] ?? "";
+  $("#set-restore").checked = !!s.restore_alerts;
+  $("#set-paths").checked = !!s.include_paths;
+  for (const k of Object.keys(PING_FIELDS)) $(PING_FIELDS[k].input).value = "";
+  renderPings();
+  renderTargets();
+  renderFieldErrors();
+}
+
+function renderPings() {
+  for (const [k, f] of Object.entries(PING_FIELDS)) {
+    const saved = settingsUI.saved?.[k] || "";
+    $(f.input).placeholder = settingsUI.cleared.has(k) ? "Will be cleared when you save"
+      : saved || "Not set";
+    $(f.clear).hidden = !saved || settingsUI.cleared.has(k);
+  }
+}
+
+function testResult(r) {
+  if (!r) return null;
+  return el("span", { class: "test-result " + (r.ok ? "ok" : "bad"),
+    text: r.ok ? "✔ sent" : `✖ ${r.error || "failed"}` });
+}
+
+function renderTargets() {
+  const saved = settingsUI.saved?.targets || [];
+  const items = saved.map((t) => {
+    const gone = settingsUI.removed.has(t.id);
+    return el("li", { class: gone ? "removed" : null },
+      el("span", { class: "target-url", text: t.target }),
+      gone ? el("span", { class: "tag", text: "Removed when you save" }) : testResult(settingsUI.results[t.id]),
+      el("button", { type: "button", class: "quiet" + (gone ? "" : " danger"), text: gone ? "Undo" : "Remove",
+        "aria-label": `${gone ? "Undo removing" : "Remove"} ${t.target}`,
+        onclick: () => {
+          if (gone) settingsUI.removed.delete(t.id); else settingsUI.removed.add(t.id);
+          renderTargets();
+        } }));
+  });
+  settingsUI.pending.forEach((url, i) => {
+    const err = settingsUI.errors[`add_targets.${i}`];
+    items.push(el("li", { class: "pending" },
+      el("span", { class: "target-url", text: url }),
+      el("span", { class: "tag", text: "Not saved yet" }),
+      el("button", { type: "button", class: "quiet danger", text: "Remove", "aria-label": `Remove ${url}`,
+        onclick: () => {
+          settingsUI.pending.splice(i, 1);
+          // indexes shift, so per-target errors no longer line up
+          for (const k of Object.keys(settingsUI.errors)) if (k.startsWith("add_targets.")) delete settingsUI.errors[k];
+          renderTargets();
+        } }),
+      err ? el("span", { class: "field-error", text: err }) : null));
+  });
+  $("#set-targets").replaceChildren(...(items.length ? items
+    : [el("li", { class: "muted", text: "No notification URLs yet." })]));
+}
+
+function renderFieldErrors() {
+  const errs = settingsUI.errors;
+  const shown = new Set();
+  for (const span of document.querySelectorAll("#settings-dialog [data-error-for]")) {
+    const key = span.dataset.errorFor;
+    span.textContent = errs[key] || "";
+    if (errs[key]) shown.add(key);
+    const input = document.querySelector(`#settings-dialog [aria-describedby~="${span.id}"]`);
+    if (input) input.setAttribute("aria-invalid", errs[key] ? "true" : "false");
+  }
+  const general = Object.entries(errs)
+    .filter(([k]) => !shown.has(k) && !/^add_targets\.\d+$/.test(k))
+    .map(([, v]) => v);
+  if (Object.keys(errs).length) {
+    settingsMessage(general.join(" ") || "Some settings need fixing before they can be saved.", "");
+  }
+}
+
+function settingsChanges() {
+  const s = settingsUI.saved;
+  const c = {};
+  const name = $("#set-name").value;
+  if (name !== (s.name ?? "")) c.name = name;
+  for (const [k, sel] of Object.entries(NUM_FIELDS)) {
+    const v = $(sel).value.trim();
+    if (v !== String(s[k] ?? "")) c[k] = /^\d+$/.test(v) ? Number(v) : v;
+  }
+  if ($("#set-restore").checked !== !!s.restore_alerts) c.restore_alerts = $("#set-restore").checked;
+  if ($("#set-paths").checked !== !!s.include_paths) c.include_paths = $("#set-paths").checked;
+  for (const [k, f] of Object.entries(PING_FIELDS)) {
+    const v = $(f.input).value.trim();
+    if (v) c[k] = v;
+    else if (settingsUI.cleared.has(k)) c[k] = "";
+  }
+  if (settingsUI.pending.length) c.add_targets = [...settingsUI.pending];
+  if (settingsUI.removed.size) c.remove_targets = [...settingsUI.removed];
+  return c;
+}
+
+function addPendingTarget() {
+  const input = $("#set-target-new");
+  const url = input.value.trim();
+  if (!url) return;
+  settingsUI.pending.push(url);
+  input.value = "";
+  renderTargets();
+  input.focus();
+}
+
+// POST that hands back the JSON body of a 400 with an `errors` map instead of throwing.
+async function postSettings(data) {
+  const res = await fetch("/api/alerts/settings", {
+    method: "POST",
+    headers: { "X-HBUI": "1", "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  let body;
+  try { body = await res.json(); } catch { body = {}; }
+  if (res.ok || (res.status === 400 && body.errors)) return body;
+  throw new Error(body.error || `Request failed (${res.status}).`);
+}
+
+async function settingsTask(fn) {
+  settingsUI.busy = true;
+  settingsEnabled(true);
+  try { await fn(); } catch (e) { settingsMessage(e.message, ""); }
+  settingsUI.busy = false;
+  settingsEnabled(!!settingsUI.saved);
+}
+
+function saveSettings() {
+  const changes = settingsChanges();
+  if (!Object.keys(changes).length) {
+    settingsMessage("", "Nothing has changed.");
+    return;
+  }
+  settingsMessage("", "");
+  $("#settings-note").textContent = "Saving…";
+  return settingsTask(async () => {
+    try {
+      const body = await postSettings(changes);
+      if (body.errors) {
+        settingsUI.errors = body.errors;
+        renderTargets();
+        renderFieldErrors();
+        return;
+      }
+      Object.assign(settingsUI, { pending: [], removed: new Set(), cleared: new Set(), errors: {}, results: {} });
+      fillSettings(body.settings);
+      clearPingResults();
+      settingsMessage("", "Settings saved.");
+    } finally {
+      $("#settings-note").textContent = "";
+    }
+  });
+}
+
+function clearPingResults() {
+  for (const span of document.querySelectorAll("#settings-dialog [data-ping-result]")) span.replaceChildren();
+}
+
+function sendTest(kind) {
+  const s = settingsUI.saved;
+  settingsMessage("", "");
+  if (Object.keys(settingsChanges()).length) {
+    $("#settings-note").textContent = "Save first to test your changes.";
+    return;
+  }
+  if (kind === "notify" && !s.targets.length) {
+    $("#settings-note").textContent = "There are no saved notification URLs to test.";
+    return;
+  }
+  if (kind === "ping" && !s.ping_url && !s.fail_ping_url) {
+    $("#settings-note").textContent = "There are no saved ping URLs to test.";
+    return;
+  }
+  $("#settings-note").textContent = kind === "notify" ? "Sending test notifications…" : "Sending test pings…";
+  return settingsTask(async () => {
+    try {
+      const data = await post("/api/alerts/test", {});
+      if (kind === "notify") {
+        settingsUI.results = Object.fromEntries((data.targets || []).map((r) => [r.id, r]));
+        renderTargets();
+      } else {
+        clearPingResults();
+        for (const p of data.pings || []) {
+          const span = document.querySelector(`#settings-dialog [data-ping-result="${p.which}"]`);
+          if (span) span.replaceChildren(testResult(p));
+        }
+      }
+    } finally {
+      $("#settings-note").textContent = "";
+    }
+  });
+}
+
+$("#set-target-add").addEventListener("click", addPendingTarget);
+$("#set-target-new").addEventListener("keydown", (ev) => {
+  if (ev.key === "Enter") { ev.preventDefault(); addPendingTarget(); }
+});
+for (const [k, f] of Object.entries(PING_FIELDS)) {
+  $(f.clear).addEventListener("click", () => {
+    settingsUI.cleared.add(k);
+    $(f.input).value = "";
+    renderPings();
+    $(f.input).focus();
+  });
+}
+$("#settings-form").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  if (!settingsUI.busy && settingsUI.saved) saveSettings();
+});
+$("#set-cancel").addEventListener("click", () => $("#settings-dialog").close());
+$("#set-test-notify").addEventListener("click", () => sendTest("notify"));
+$("#set-test-ping").addEventListener("click", () => sendTest("ping"));
+$("#status-btn").addEventListener("click", showStatus);
+$("#settings-btn").addEventListener("click", showSettings);
+
 $("#stats-btn").addEventListener("click", () =>
   showTextDialog("Backup stats", async () => (await api("/api/stats")).text));
 $("#restore-here").addEventListener("click", () => confirmRestore(state.path, state.version));
