@@ -87,7 +87,8 @@ def _restore_events(state, settings, jobs):
             dur = _duration(j)
             if dur:
                 body += f" It took {dur}."
-            body += f" Destination folder: {j.get('folder')}."
+            if j.get("folder"):
+                body += f" Destination folder: {j['folder']}."
             if settings.get("include_paths"):
                 body += f" Path: {j.get('path')}."
             _event(state, settings, "restore", f"restore {result}", body)

@@ -244,3 +244,16 @@ def test_health_keeps_public_messages():
     st = evaluate(new_state(), S, {"kind": "ok", "newest": {"version": 1, "start_utc": None}, "error": None}, [], NOW)
     assert health(st, S, NOW)[1]["last_error"] == "Couldn't read the date of the newest backup"
     assert health(new_state(), S, NOW)[1]["last_error"] is None
+
+
+def test_restore_without_folder_omits_folder_clause():
+    st = evaluate(new_state(), S, ok(5, 1), [], NOW)
+    for missing in (None, ""):
+        j = job("bbbbbbbb", "done")
+        j["folder"] = missing
+        body = evaluate(json.loads(json.dumps(st)), S, ok(5, 1), [j], NOW)["pending"][0]["body"]
+        assert "None" not in body and "folder" not in body and "completed" in body
+    j = job("bbbbbbbb", "done")
+    del j["folder"]
+    body = evaluate(json.loads(json.dumps(st)), S, ok(5, 1), [j], NOW)["pending"][0]["body"]
+    assert "None" not in body and "folder" not in body

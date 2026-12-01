@@ -18,7 +18,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from . import monitor, senders, settings
 
 MAX_REQUEST = 64 * 1024
-# The helper waits up to a minute for its lock, then gives hb two minutes.
+# The helper waits only HB_LOCK_WAIT (3 s by default) for its lock before
+# answering "busy", then gives hb versions up to HB_INFO_TIMEOUT (120 s);
+# this leaves room for both.
 HELPER_TIMEOUT = 200
 _ACTIVE = ("overdue", "error")
 
@@ -312,7 +314,7 @@ def make_control_server(path, svc, web_uid):
 # ---------------------------------------------------------------- health server
 
 class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
+    def _reply(self, with_body):
         if self.path.split("?", 1)[0] == "/health":
             code, body = self.server.service.health()
         else:
@@ -323,7 +325,14 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(data)
+        if with_body:
+            self.wfile.write(data)
+
+    def do_GET(self):
+        self._reply(True)
+
+    def do_HEAD(self):
+        self._reply(False)
 
     def log_message(self, format, *args):
         pass

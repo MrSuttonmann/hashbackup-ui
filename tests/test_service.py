@@ -1,3 +1,4 @@
+import http.client
 import json
 import os
 import socket
@@ -425,6 +426,28 @@ def test_health_http(tmp_path):
         with pytest.raises(urllib.error.HTTPError) as exc:
             urllib.request.urlopen(base + "/x")
         assert exc.value.code == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_health_http_head(tmp_path):
+    svc = make(tmp_path, FakeHelper(hours_ago=30))
+    svc.check_once()
+    server = service.make_health_server("127.0.0.1", 0, svc)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+        conn.request("HEAD", "/health")
+        resp = conn.getresponse()
+        assert resp.status == 503 and resp.read() == b""
+        assert resp.headers["Content-Type"].startswith("application/json")
+        assert resp.headers["Cache-Control"] == "no-store"
+        assert int(resp.headers["Content-Length"]) > 0
+        conn.request("HEAD", "/nope")
+        resp = conn.getresponse()
+        assert resp.status == 404 and resp.read() == b""
+        conn.close()
     finally:
         server.shutdown()
         server.server_close()
