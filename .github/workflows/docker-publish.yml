@@ -60,7 +60,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.component }}
 
       - name: Update Docker Hub overview
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && env.HAS_README_TOKEN == 'true'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && env.HAS_README_TOKEN == 'true'
         uses: peter-evans/dockerhub-description@v5
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
