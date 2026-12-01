@@ -13,6 +13,8 @@ from urllib.parse import quote
 
 from flask import Flask, Response, jsonify, render_template, request
 
+from hbversions import parse_versions
+
 SOCKET_PATH = os.environ.get("HB_SOCKET", "/run/hbui/helper.sock")
 START_PATH = os.environ.get("HB_START_PATH", "/")
 UI_USER = os.environ.get("UI_USER", "admin")
@@ -81,8 +83,6 @@ PLAIN_PATH = re.compile(r"^(/.*)$")
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?")
 SIZE_TOKEN = re.compile(r"^\d[\d.,]*[KMGTP]?i?B?$", re.I)
 UNIT_TOKEN = re.compile(r"^[KMGTP]?i?B$", re.I)
-VERSION_ROW = re.compile(r"^\s*(\d+)\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)\s*(.*)$")
-MOST_RECENT = re.compile(r"most recent backup version:?\s*(\d+)", re.I)
 KINDS = {"d": "dir", "l": "link"}
 
 
@@ -238,49 +238,13 @@ def index():
     return render_template("index.html", start_path=norm_path(START_PATH))
 
 
-def parse_version_table(lines):
-    """hb's pipe-separated table:
-    Version | Owner  |     Backup Start    |      Backup End     |  Time  | Files | File Space | HB #
-       11   | 0 root | 2023-12-10 00:00:10 | 2023-12-10 00:01:51 | 1m 41s |  7253 |    45 MB   | 3077
-    """
-    header = None
-    rows = []
-    for line in lines:
-        if "|" not in line:
-            continue
-        cells = [c.strip() for c in line.split("|")]
-        if header is None:
-            if cells and cells[0].lower() == "version":
-                header = [c.lower() for c in cells]
-            continue
-        if not cells[0].isdigit():
-            continue  # the ----+---- rule, or anything unexpected
-        rec = dict(zip(header, cells))
-        files, space = rec.get("files", ""), rec.get("file space", "")
-        details = ", ".join(x for x in (
-            f"{files} file{'s' if files != '1' else ''}" if files else "",
-            space) if x)
-        rows.append({"version": int(cells[0]),
-                     "date": rec.get("backup start") or rec.get("backup date") or None,
-                     "details": details})
-    return rows
-
-
 @app.get("/api/versions")
 def versions():
     reply = call_helper({"cmd": "versions"})
     lines = reply["lines"]
     if hb_failed(reply):
         raise HelperError("hb versions failed: " + " / ".join(tail(lines, 4)))
-    rows = parse_version_table(lines) or [
-        {"version": int(m.group(1)), "date": m.group(2), "details": m.group(3).strip()}
-        for m in map(VERSION_ROW.match, lines) if m]
-    if not rows:
-        latest = next((int(m.group(1)) for m in map(MOST_RECENT.search, lines) if m), None)
-        if latest is not None:
-            rows = [{"version": v, "date": None, "details": ""}
-                    for v in range(latest, max(-1, latest - 500), -1)]
-    rows.sort(key=lambda r: r["version"], reverse=True)
+    rows = parse_versions(lines)
     return jsonify(versions=rows, raw=lines if not rows else [])
 
 

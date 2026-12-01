@@ -1,7 +1,9 @@
 services:
   hb-helper:
     image: ${HBUI_IMAGE_NS:-mrsuttonmann}/hb-ui-helper:${HBUI_TAG:-latest}
-    build: ./helper
+    build:
+      context: .
+      dockerfile: helper/Dockerfile
     container_name: hbui-helper
     restart: unless-stopped
     init: true
@@ -31,7 +33,9 @@ services:
 
   hb-web:
     image: ${HBUI_IMAGE_NS:-mrsuttonmann}/hb-ui-web:${HBUI_TAG:-latest}
-    build: ./web
+    build:
+      context: .
+      dockerfile: web/Dockerfile
     container_name: hbui-web
     restart: unless-stopped
     init: true

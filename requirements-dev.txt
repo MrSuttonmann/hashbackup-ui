@@ -1,0 +1,4 @@
+pytest
+flask==3.0.3
+apprise
+tzdata
