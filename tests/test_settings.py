@@ -56,11 +56,25 @@ def test_redaction():
     assert "secret" not in json.dumps(view) and view["ping_url"].endswith("1234")
 
 
-@pytest.mark.parametrize("url", ["ntfys://tok", "abc", "x", "", "http://[bad", "ntfy://user:pw@host"])
-def test_redact_never_returns_full_url(url):
+@pytest.mark.parametrize("url,secrets_", [
+    ("tgram://123456:ABCDEFsecret/chat", ["123456:ABCDEFsecret", "ABCDEFsecret", "ABCDEF", "secret", "123456"]),
+    ("discord://11112222/tokentokentoken", ["11112222", "tokentokentoken", "tokentoken", "okentok"]),
+    ("ntfys://tok", ["ntfys://tok"]),
+    ("https://user:pw@hc-ping.com/uuid-1234", ["user:pw", "uuid-1234", "uuid", "user"]),
+    ("abc", ["abc"]), ("http://[bad", ["[bad"]),
+])
+def test_redact_hides_secrets(url, secrets_):
     r = redact(url)
-    assert r != url or url == ""
-    assert "pw" not in r
+    assert r != url
+    for sec in secrets_:
+        assert sec not in r.replace(url[-4:], "") if len(sec) > 4 else True
+    assert redact("") == ""
+
+
+def test_redact_keeps_host_case_and_domain():
+    assert redact("ntfys://Ntfy.SH/my-topic") == "ntfys://Ntfy.SH/…opic"
+    assert redact("tgram://123456:ABCDEFsecret/chat") == "tgram://…chat"
+    assert redact("ntfys://tok") == "ntfys://…/tok"
 
 
 def test_public_view_targets():
@@ -86,3 +100,39 @@ def test_save_roundtrip_and_unwritable_raises_settings_error(tmp_path):
     save(str(p), {**DEFAULTS, "overdue_hours": 30}); assert load(str(p))["overdue_hours"] == 30
     with pytest.raises(SettingsError):
         save(str(tmp_path / "missing-dir" / "settings.json"), DEFAULTS)
+
+
+def test_target_changes_type_guards():
+    for bad in ("ntfy://x", {"a": 1}, 5):
+        _, err = validate({"add_targets": bad}, DEFAULTS, ok)
+        assert list(err) == ["add_targets"]
+    for bad in ("abcd1234", [["x"]], [{"a": 1}], [5], 7):
+        _, err = validate({"remove_targets": bad}, DEFAULTS, ok)
+        assert list(err) == ["remove_targets"]
+    _, err = validate({"add_targets": [5, ["x"]]}, DEFAULTS, ok)
+    assert list(err) == ["add_targets.0", "add_targets.1"]
+
+
+def test_validator_errors_propagate():
+    def boom(url):
+        raise ImportError("no apprise")
+    with pytest.raises(ImportError):
+        validate({"add_targets": ["ntfy://x"]}, DEFAULTS, boom)
+
+
+def test_load_falls_back_per_key_and_drops_bad_targets(tmp_path, capsys):
+    p = tmp_path / "s.json"
+    p.write_text(json.dumps({
+        "overdue_hours": "abc", "check_minutes": 10, "fail_checks": 0, "name": 5,
+        "restore_alerts": "yes", "ping_url": "ftp://x",
+        "targets": [{"id": "abcd1234", "url": "ntfy://x/y"}, {"id": "nourl"}, {"url": "u"}, "z"],
+    }))
+    s = load(str(p))
+    assert s["overdue_hours"] == DEFAULTS["overdue_hours"] and s["fail_checks"] == DEFAULTS["fail_checks"]
+    assert s["name"] == DEFAULTS["name"] and s["restore_alerts"] is True and s["ping_url"] == ""
+    assert s["check_minutes"] == 10
+    assert s["targets"] == [{"id": "abcd1234", "url": "ntfy://x/y"}]
+    assert "hb-alerts:" in capsys.readouterr().err
+    public_view(s)
+    p.write_text(json.dumps({"targets": "x"}))
+    assert load(str(p))["targets"] == []

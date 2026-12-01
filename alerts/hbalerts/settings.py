@@ -90,18 +90,19 @@ def validate(changes, current, is_valid_target=apprise_valid):
             else:
                 errors[key] = "Must be an http or https URL."
 
-    remove = changes.get("remove_targets") or []
-    if remove:
-        merged["targets"] = [t for t in merged["targets"] if t["id"] not in set(remove)]
+    remove = changes.get("remove_targets", [])
+    if not isinstance(remove, list) or not all(isinstance(r, str) for r in remove):
+        errors["remove_targets"] = "Must be a list of target ids."
+    elif remove:
+        gone = set(remove)
+        merged["targets"] = [t for t in merged["targets"] if t["id"] not in gone]
 
-    for i, url in enumerate(changes.get("add_targets") or []):
-        ok = False
-        if isinstance(url, str) and url.strip():
-            try:
-                ok = bool(is_valid_target(url.strip()))
-            except Exception:
-                ok = False
-        if ok:
+    add = changes.get("add_targets", [])
+    if not isinstance(add, list):
+        errors["add_targets"] = "Must be a list of notification URLs."
+        add = []
+    for i, url in enumerate(add):
+        if isinstance(url, str) and url.strip() and is_valid_target(url.strip()):
             merged["targets"].append({"id": secrets.token_hex(4), "url": url.strip()})
         else:
             errors[f"add_targets.{i}"] = "Not a valid notification URL."
@@ -112,17 +113,26 @@ def validate(changes, current, is_valid_target=apprise_valid):
 
 
 def redact(url):
+    """Show scheme, a domain-like host and the last 4 chars; never the full URL.
+
+    Hosts that don't look like domains (tokens, ids, bot credentials) are hidden.
+    """
     if not url:
         return ""
     tail = url[-4:]
     try:
         parts = urlsplit(url)
-        host = parts.hostname
     except ValueError:
         return "…" + tail
-    if parts.scheme and host:
+    if not parts.scheme:
+        return "…" + tail
+    host = parts.netloc.rpartition("@")[2]
+    name, sep, port = host.rpartition(":")
+    if sep and port.isdigit():
+        host = name
+    if "." in host and ":" not in host and "@" not in host and len(host) <= 64:
         return f"{parts.scheme}://{host}/…{tail}"
-    return "…" + tail
+    return f"{parts.scheme}://…{tail}"
 
 
 def public_view(settings):
@@ -131,6 +141,17 @@ def public_view(settings):
     for key in _PINGS:
         view[key] = redact(settings.get(key, ""))
     return view
+
+
+def _clean_targets(value):
+    if not isinstance(value, list):
+        return None
+    out = []
+    for t in value:
+        if (isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"]
+                and isinstance(t.get("url"), str) and t["url"]):
+            out.append({"id": t["id"], "url": t["url"]})
+    return out
 
 
 def load(path):
@@ -146,8 +167,20 @@ def load(path):
         print(f"hb-alerts: ignoring unreadable settings file {path}: {e}", file=sys.stderr)
         return result
     for key in DEFAULTS:
-        if key in data:
-            result[key] = data[key]
+        if key not in data:
+            continue
+        if key == "targets":
+            cleaned = _clean_targets(data[key])
+            if cleaned is None or len(cleaned) != len(data[key]):
+                print("hb-alerts: dropped malformed targets in settings file", file=sys.stderr)
+            if cleaned is not None:
+                result[key] = cleaned
+            continue
+        merged, errors = validate({key: data[key]}, DEFAULTS, lambda u: True)
+        if errors:
+            print(f"hb-alerts: invalid {key} in settings file, using default", file=sys.stderr)
+        else:
+            result[key] = merged[key]
     return result
 
 
