@@ -65,7 +65,7 @@ Build contexts move to the repo root so web and alerts can copy `shared/hbversio
 
 **Files:**
 - Create: `shared/hbversions.py`, `tests/conftest.py`, `tests/test_hbversions.py`, `requirements-dev.txt`, `.dockerignore`
-- Modify: `web/app.py` (remove `parse_version_table`, `VERSION_ROW`, `MOST_RECENT`; `/api/versions` uses `parse_versions`), `web/Dockerfile`, `helper/Dockerfile` (paths relative to root context), `.github/workflows/docker-publish.yml`, `.gitignore` (+ `.venv/`)
+- Modify: `web/app.py` (remove `parse_version_table`, `VERSION_ROW`, `MOST_RECENT`; `/api/versions` uses `parse_versions`), `web/Dockerfile`, `helper/Dockerfile` (paths relative to root context), `docker-compose.yml` (build contexts only), `.github/workflows/docker-publish.yml`, `.gitignore` (+ `.venv/`)
 
 **Interfaces:**
 - Produces:
@@ -117,7 +117,7 @@ def test_to_utc_offset_fallback_and_bad_input():
 
 - [ ] **Step 6: Root build context**
 
-Dockerfiles copy from root paths (`COPY web/requirements.txt .`, `COPY shared/hbversions.py web/app.py ./`, etc.; helper `COPY helper/hbhelper.py /app/hbhelper.py`). Root `.dockerignore`: `.git`, `.github`, `.venv`, `docs`, `tests`, `**/__pycache__`, `*.md`. Workflow: `context: .`, `file: ./${{ matrix.component }}/Dockerfile`; add a `test` job (ubuntu, Python 3.12, `pip install -r requirements-dev.txt`, `pytest -v`) and `needs: test` on `build`. `web/requirements.txt` gains `tzdata`. Delete `web/.dockerignore` and `helper/.dockerignore`.
+Dockerfiles copy from root paths (`COPY web/requirements.txt .`, `COPY shared/hbversions.py web/app.py ./`, etc.; helper `COPY helper/hbhelper.py /app/hbhelper.py`). Root `.dockerignore`: `.git`, `.github`, `.venv`, `docs`, `tests`, `**/__pycache__`, `*.md`. Workflow: `context: .`, `file: ./${{ matrix.component }}/Dockerfile`; add a `test` job (ubuntu, Python 3.12, `pip install -r requirements-dev.txt`, `pytest -v`) and `needs: test` on `build`. `web/requirements.txt` gains `tzdata`. Delete `web/.dockerignore` and `helper/.dockerignore`. In `docker-compose.yml`, change hb-helper and hb-web to `build: { context: ., dockerfile: helper/Dockerfile }` / `build: { context: ., dockerfile: web/Dockerfile }` so local builds keep working.
 
 - [ ] **Step 7: Commit** — `git commit -m "Share hb versions parsing; add tests and root build context"`
 
@@ -238,7 +238,7 @@ def test_save_roundtrip_and_unwritable_raises_settings_error(tmp_path):
 **Interfaces:**
 - Consumes: `parse_versions`, `to_utc` (Task 1); settings dict (Task 3).
 - Produces:
-  - `classify(reply: dict|None, error: str|None) -> dict` — turns a helper `versions` reply (or a transport error) into a check result `{"kind": "ok"|"busy"|"error", "newest": {"version": int, "start_utc": str|None}|None, "error": str|None}`. Busy when `reply.get("busy")`. Error when transport failed or hb failed (same rule as web's `hb_failed`), with `error` = last 4 non-blank lines joined by ` / `.
+  - `classify(reply: dict|None, error: str|None) -> dict` — turns a helper `versions` reply (or a transport error) into a check result, parsing `reply["lines"]` with `parse_versions` and converting the newest row's `date` with `to_utc(date, reply.get("tz"), reply.get("utc_offset"))`; the result `{"kind": "ok"|"busy"|"error", "newest": {"version": int, "start_utc": str|None}|None, "error": str|None}`. Busy when `reply.get("busy")`. Error when transport failed or hb failed (same rule as web's `hb_failed`), with `error` = last 4 non-blank lines joined by ` / `.
   - `new_state() -> dict` → `{"initialized": False, "overdue": False, "error": False, "fail_count": 0, "newest_version": None, "newest_start_utc": None, "seen_jobs": [], "pending": [], "last_check_utc": None, "last_result": "unknown", "last_error": None}`
   - `evaluate(state: dict, settings: dict, result: dict, jobs: list[dict]|None, now: datetime) -> dict` — returns the new state; appends events to `state["pending"]` as `{"kind": "overdue"|"overdue_cleared"|"error"|"error_cleared"|"restore", "title": str, "body": str}`. `last_result` ∈ `ok|overdue|error|unknown`; unchanged on busy.
   - `health(state: dict, settings: dict, now: datetime) -> tuple[int, dict]` — `(200|503, body)` with keys `status`, `newest_version`, `newest_backup_utc`, `age_hours`, `overdue_hours`, `last_check_utc`, `last_error`.
@@ -362,12 +362,12 @@ def test_test_all_reports_per_target():
 - Produces:
   - Env: `HB_SOCKET` (`/run/hbui/helper.sock`), `ALERTS_SOCKET` (`/run/hbui-alerts/alerts.sock`), `ALERTS_DATA` (`/data`), `HB_WEB_UID` (10001), `ALERTS_PORT` (8081).
   - `class Service(data_dir: str, call_helper: Callable[[dict], dict], notify_factory=apprise_notifier, pinger=ping, clock=lambda: datetime.now(timezone.utc))` with:
-    - `check_once() -> None` — `versions` (convert newest date with `to_utc(date, reply["tz"], reply["utc_offset"])`), `jobs`, `evaluate`, `send_pending`, ping, save state. Holds a lock.
+    - `check_once() -> None` — `versions` → `classify` (which does the UTC conversion), `jobs`, `evaluate`, `send_pending`, ping, save state. Holds a lock.
     - `status() -> dict` — `health()` body + `{"active": [...], "last_ping": {"ok", "error", "at"}|None, "pending": int}`
-    - `get_settings() -> dict` (public view), `save_settings(changes: dict) -> dict` → `{"ok": True, "settings": …}` or `{"ok": False, "errors": {...}}`; a successful save wakes the loop for an immediate check.
+    - `get_settings() -> dict` (public view), `save_settings(changes: dict) -> dict` → `{"saved": True, "settings": …}` or `{"saved": False, "errors": {...}}`; a successful save wakes the loop for an immediate check.
     - `test(target_id: str|None) -> dict` (`test_all`)
     - `run_forever()` — loop with `threading.Event` wake-ups every `check_minutes`.
-  - Control socket protocol (one JSON line each way, like the helper): `{"cmd": "status"|"get_settings"|"save_settings"|"test", ...}` → `{"ok": True, ...}`; callers whose `SO_PEERCRED` uid ≠ `HB_WEB_UID` get `{"ok": False, "error": "Not allowed."}`.
+  - Control socket protocol (one JSON line each way, like the helper): `{"cmd": "status"|"get_settings"|"save_settings"|"test", ...}` → `{"ok": True, **method_result}` (`ok` means the request was handled; a rejected save is `{"ok": True, "saved": False, "errors": …}`); `save_settings` takes its changes under `"changes"`, `test` takes optional `"target_id"`; callers whose `SO_PEERCRED` uid ≠ `HB_WEB_UID` get `{"ok": False, "error": "Not allowed."}`.
   - HTTP `GET /health` on `ALERTS_PORT` → `health()`; other paths 404.
   - Entry point: `python -m hbalerts` runs the service. Startup logs the number of targets, never the URLs. (Testing sends happens from the UI; no CLI test command.)
 
@@ -384,7 +384,7 @@ def test_ping_sent_after_ok_check(tmp_path):
 
 def test_save_settings_errors_and_success(tmp_path):
     svc = Service(str(tmp_path), fake_helper)
-    assert svc.save_settings({"overdue_hours": 0})["ok"] is False
+    assert svc.save_settings({"overdue_hours": 0})["saved"] is False
     assert svc.save_settings({"overdue_hours": 30})["settings"]["overdue_hours"] == 30
 
 def test_health_http(tmp_path):
@@ -465,7 +465,7 @@ def test_status_helper_busy(client, monkeypatch):
     # call_helper raises HelperError(busy msg, 409) → 200, backup.error contains "busy"
 
 def test_settings_roundtrip_and_errors(client, monkeypatch):
-    # call_alerts returns {"ok": False, "errors": {"overdue_hours": "…"}} → 400 with errors
+    # call_alerts returns {"ok": True, "saved": False, "errors": {"overdue_hours": "…"}} → 400 with errors
     # POST without X-HBUI header → 403
 
 def test_alerts_unreachable_503(client, monkeypatch): ...
