@@ -1,5 +1,6 @@
 services:
   hb-helper:
+    image: ${HBUI_IMAGE_NS:-mrsuttonmann}/hb-ui-helper:${HBUI_TAG:-latest}
     build: ./helper
     container_name: hbui-helper
     restart: unless-stopped
@@ -29,6 +30,7 @@ services:
     # network_mode: none
 
   hb-web:
+    image: ${HBUI_IMAGE_NS:-mrsuttonmann}/hb-ui-web:${HBUI_TAG:-latest}
     build: ./web
     container_name: hbui-web
     restart: unless-stopped

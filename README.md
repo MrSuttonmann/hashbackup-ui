@@ -21,16 +21,21 @@ There are two containers that talk over a Unix socket in a private Docker volume
 
 The helper only accepts those commands. Arguments are validated, hb is run without a shell, every command is pinned to `-c /backup`, and `hb get` always runs inside a new, empty folder: a restore folder under the restore directory, or a private temp folder for a download, which is deleted straight after. `--orig` is never passed, so nothing is ever overwritten in place. The only things the helper deletes are restore folders it created itself, matched by name and checked to sit directly inside the restore directory. Both containers have read-only root filesystems and `no-new-privileges`.
 
-Downloads check the file's size with `hb ls` before fetching it, so an oversized file is refused before anything is pulled from B2. Set `DOWNLOAD_MAX_MB=0` to turn downloads off.
+Downloads check the file's size with `hb ls` before fetching it, so an oversized file is refused before anything is pulled from a remote destination. Set `DOWNLOAD_MAX_MB=0` to turn downloads off.
 
 Only one hb command runs at a time. While a restore is running, browsing returns "busy" until it finishes.
 
 ## Setup
 
+Prebuilt images for amd64 and arm64 are on Docker Hub as `mrsuttonmann/hb-ui-web` and `mrsuttonmann/hb-ui-helper`. You only need `docker-compose.yml` and `.env.example` from this repo:
+
 ```sh
 cp .env.example .env      # set HB_BACKUP_DIR, HB_BINARY, HB_RESTORE_DIR, UI_PASSWORD
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
+
+To build the images yourself instead, run `docker compose up -d --build`. Pin a release by setting `HBUI_TAG` in `.env`.
 
 Then open `http://127.0.0.1:8088` (or put it behind your reverse proxy) and log in with `UI_USER` / `UI_PASSWORD`.
 
@@ -59,3 +64,9 @@ A few things are worth knowing:
 ## Updating HashBackup
 
 The hb binary is bind-mounted from the host, so upgrading HashBackup on the host is all you need to do. Restart the helper afterwards: `docker compose restart hb-helper`.
+
+## Publishing images
+
+`.github/workflows/docker-publish.yml` builds both images for `linux/amd64` and `linux/arm64`. Pull requests only build. Pushes to `main` publish `latest`, and tags like `v1.2.3` publish `1.2.3` and `1.2`. Every published build also gets a `sha-<commit>` tag.
+
+It needs two repository secrets: `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with read/write scope). Images go to that user's namespace unless you set a `DOCKERHUB_NAMESPACE` repository variable.
