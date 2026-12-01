@@ -43,6 +43,48 @@ Then open `http://127.0.0.1:8088` (or put it behind your reverse proxy) and log 
 
 Restored files land in `HB_RESTORE_DIR/<date>-<version>-<id>/` on the host with their original ownership. They're usually root-owned, so use `sudo` to copy them where you need them. Restore logs are kept in `HB_RESTORE_DIR/.hbui-jobs/`.
 
+## Environment variables
+
+### In `.env`
+
+`docker-compose.yml` reads these from `.env`. Paths are on the host.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `HB_BACKUP_DIR` | none (required) | Your HashBackup backup directory, the one holding `key.conf` and `hb.db`. Mounted into the helper at `/backup`. |
+| `HB_BINARY` | `/usr/local/bin/hb` | The `hb` binary on the host. Mounted read-only into the helper. |
+| `HB_RESTORE_DIR` | `/srv/hb-restore` | Where restores are written. Created if missing. |
+| `UI_USER` | `admin` | Username for the UI's basic-auth login. |
+| `UI_PASSWORD` | none | Password for the UI's login. Required unless `UI_AUTH=off`: the web container won't start without one. |
+| `UI_AUTH` | `on` | Set to `off` to turn off the UI's own login. Only do this if your reverse proxy handles authentication. |
+| `UI_BIND` | `127.0.0.1:8088` | Host address and port the UI is published on. Use e.g. `8088` to reach it from your LAN. |
+| `HB_START_PATH` | `/` | Folder the browser opens on. |
+| `DOWNLOAD_MAX_MB` | `50` | Largest single file that can be downloaded straight to the browser, in MB. `0` turns downloads off. |
+| `HBUI_TAG` | `latest` | Image tag to run, e.g. `1.0.0`. |
+| `HBUI_IMAGE_NS` | `mrsuttonmann` | Docker Hub namespace to pull the images from. |
+
+### Advanced
+
+These aren't in `.env.example`. To change one, add it to the service's `environment:` block in `docker-compose.yml`.
+
+**hb-helper**
+
+| Variable | Default | What it does |
+|---|---|---|
+| `HB_MAX_LS_LINES` | `50000` | Most lines read from a single `hb ls`. Longer listings are cut off and the UI says so. |
+| `HB_LS_TIMEOUT` | `180` | Seconds a listing or file-history command may run. |
+| `HB_INFO_TIMEOUT` | `120` | Seconds `hb versions` and `hb stats` may run. |
+| `HB_DOWNLOAD_TIMEOUT` | `600` | Seconds a browser download may take to fetch the file. |
+| `HB_LOCK_WAIT` | `3` | Seconds a request waits for another hb command to finish before returning "busy". |
+
+**hb-web**
+
+| Variable | Default | What it does |
+|---|---|---|
+| `HB_CACHE_TTL` | `300` | Seconds a folder listing is cached. Lower it if you want new backups to show up sooner. |
+
+Both containers also read `HB_SOCKET` (the Unix socket between them), and the helper reads `HB_BIN`, `HB_BACKUP_DIR` and `HB_RESTORE_DIR` for paths inside the container. The compose file sets these to match its mounts, so leave them alone. Note that inside the helper, `HB_BACKUP_DIR` and `HB_RESTORE_DIR` are the container paths `/backup` and `/restore`, not the host paths from `.env`.
+
 ## First-run checks
 
 Before relying on it, run these to confirm hb behaves in the container as it does on the host:
