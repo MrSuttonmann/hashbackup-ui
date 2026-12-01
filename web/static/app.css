@@ -189,9 +189,9 @@ pre {
 
 /* Status and alert settings dialogs */
 .header-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
-h3 { font-size: 0.88rem; font-weight: 650; margin: 0 0 0.5rem; }
-dialog .notice { border-radius: 6px; margin: 0 0 1rem; }
-dialog pre { max-height: 12rem; margin: 0 0 0.75rem; }
+#status-dialog h3, #settings-dialog h3 { font-size: 0.88rem; font-weight: 650; margin: 0 0 0.5rem; }
+#status-dialog .notice, #settings-dialog .notice { border-radius: 6px; margin: 0 0 1rem; }
+#status-alerts pre { max-height: 12rem; margin: 0 0 0.75rem; }
 .panel { margin: 0 0 1.25rem; }
 .panel p { margin: 0 0 0.4rem; }
 .panel .table-wrap { margin-bottom: 0.25rem; }
