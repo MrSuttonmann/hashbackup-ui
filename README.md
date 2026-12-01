@@ -111,7 +111,7 @@ The hb binary is bind-mounted from the host, so upgrading HashBackup on the host
 
 ## Publishing images
 
-`.github/workflows/docker-publish.yml` builds both images for `linux/amd64` and `linux/arm64`. Pull requests only build. Pushes to `main` publish `latest`, and tags like `v1.2.3` publish `1.2.3` and `1.2`. Every published build also gets a `sha-<commit>` tag.
+`.github/workflows/docker-publish.yml` builds both images for `linux/amd64` and `linux/arm64`. Pull requests only build. Pushes to `main` publish `latest`, and tags like `v1.2.3` publish `1.2.3`, `1.2` and `1`. Every published build also gets a `sha-<commit>` tag.
 
 It needs two repository secrets: `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with read/write scope). Images go to that user's namespace unless you set a `DOCKERHUB_NAMESPACE` repository variable.
 
