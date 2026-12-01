@@ -314,13 +314,34 @@ def test_save_settings_rejects_non_object(tmp_path):
 
 
 def test_test_sends_to_targets(tmp_path):
-    write_settings(tmp_path, targets=[TARGET, {"id": "t2", "url": "json://example.org/h"}], ping_url="https://p/ok")
+    write_settings(tmp_path, targets=[TARGET, {"id": "t2", "url": "json://example.org/h"}],
+                   ping_url="https://p/ok", fail_ping_url="https://p/ok/fail")
     notify, pinger = FakeNotify(), FakePinger()
     svc = make(tmp_path, notify=notify, pinger=pinger)
-    out = svc.test(None)
-    assert [t["id"] for t in out["targets"]] == ["t1", "t2"] and out["pings"][0]["ok"] is True
-    out = svc.test("t2")
+    out = svc.test("notify")
+    assert [t["id"] for t in out["targets"]] == ["t1", "t2"] and out["pings"] == []
+    assert pinger.urls == []
+    out = svc.test("notify", "t2")
     assert [t["id"] for t in out["targets"]] == ["t2"]
+    sent_before = len(notify.sent)
+    out = svc.test("ping")
+    assert pinger.urls == ["https://p/ok/fail", "https://p/ok"] and out["targets"] == []
+    assert len(notify.sent) == sent_before
+
+
+def test_dispatch_test_kind():
+    calls = []
+
+    class Svc:
+        def test(self, kind, target_id=None):
+            calls.append((kind, target_id))
+            return {"kind": kind}
+    assert service.dispatch(Svc(), {"cmd": "test", "kind": "ping"}) == {"kind": "ping"}
+    service.dispatch(Svc(), {"cmd": "test", "kind": "notify", "target_id": "t1"})
+    assert calls == [("ping", None), ("notify", "t1")]
+    for bad in ({"cmd": "test"}, {"cmd": "test", "kind": "all"}, {"cmd": "test", "kind": 1}):
+        with pytest.raises(service.Refused):
+            service.dispatch(Svc(), bad)
 
 
 def test_save_and_test_dont_wait_for_a_running_check(tmp_path):
@@ -341,7 +362,7 @@ def test_save_and_test_dont_wait_for_a_running_check(tmp_path):
 
         def act():
             done["save"] = svc.save_settings({"overdue_hours": 30})
-            done["test"] = svc.test("t1")
+            done["test"] = svc.test("notify", "t1")
         worker = threading.Thread(target=act, daemon=True)
         worker.start()
         worker.join(1)
@@ -481,10 +502,11 @@ def test_control_socket_commands(tmp_path):
         assert bad["ok"] is True and bad["saved"] is False and "overdue_hours" in bad["errors"]
         good = _ask(path, {"cmd": "save_settings", "changes": {"overdue_hours": 30}})
         assert good["ok"] is True and good["saved"] is True and good["settings"]["overdue_hours"] == 30
-        tr = _ask(path, {"cmd": "test", "target_id": "t1"})
+        tr = _ask(path, {"cmd": "test", "kind": "notify", "target_id": "t1"})
         assert tr["ok"] is True and [t["id"] for t in tr["targets"]] == ["t1"]
         assert _ask(path, {"cmd": "nope"})["ok"] is False
-        assert _ask(path, {"cmd": "test", "target_id": 5}) == {"ok": False, "error": "Malformed request."}
+        assert _ask(path, {"cmd": "test", "kind": "notify", "target_id": 5}) ==             {"ok": False, "error": "Malformed request."}
+        assert _ask(path, {"cmd": "test"})["ok"] is False
         assert _ask(path, ["status"]) == {"ok": False, "error": "Malformed request."}
     finally:
         server.shutdown()

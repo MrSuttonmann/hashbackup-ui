@@ -223,8 +223,8 @@ class Service:
         self._wake.set()
         return {"saved": True, "settings": settings.public_view(merged)}
 
-    def test(self, target_id=None):
-        return senders.test_all(self.settings, self.notify_factory, self.pinger, target_id)
+    def test(self, kind, target_id=None):
+        return senders.test_all(self.settings, kind, self.notify_factory, self.pinger, target_id)
 
 
 # ---------------------------------------------------------------- control socket
@@ -251,10 +251,13 @@ def dispatch(svc, req):
     if cmd == "save_settings":
         return svc.save_settings(req.get("changes"))
     if cmd == "test":
+        kind = req.get("kind")
+        if kind not in senders.TEST_KINDS:
+            raise Refused('Test kind must be "notify" or "ping".')
         target_id = req.get("target_id")
         if target_id is not None and not isinstance(target_id, str):
             raise Refused("Malformed request.")
-        return svc.test(target_id)
+        return svc.test(kind, target_id)
     raise Refused("Unknown command.")
 
 

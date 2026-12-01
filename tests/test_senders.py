@@ -194,8 +194,12 @@ def fake_factory(failing):
 
 
 def test_test_all_reports_per_target():
-    s = {**DEFAULTS, "targets": [T1, T2], "name": "nas"}
-    out = senders.test_all(s, notify_factory=fake_factory({T2["url"]}))
+    s = {**DEFAULTS, "targets": [T1, T2], "name": "nas", "ping_url": "https://p/ok"}
+    calls = []
+    out = senders.test_all(s, "notify", notify_factory=fake_factory({T2["url"]}),
+                           pinger=lambda u: calls.append(u) or (True, None))
+    assert calls == []  # a notification test never pings
+    assert out["kind"] == "notify"
     assert [t["id"] for t in out["targets"]] == ["aaaaaaaa", "bbbbbbbb"]
     assert [t["ok"] for t in out["targets"]] == [True, False]
     assert out["targets"][0]["error"] is None
@@ -208,9 +212,9 @@ def test_test_all_reports_per_target():
 
 def test_test_all_single_target_and_unknown_id():
     s = {**DEFAULTS, "targets": [T1, T2]}
-    out = senders.test_all(s, notify_factory=fake_factory(set()), target_id="bbbbbbbb")
+    out = senders.test_all(s, "notify", notify_factory=fake_factory(set()), target_id="bbbbbbbb")
     assert [t["id"] for t in out["targets"]] == ["bbbbbbbb"]
-    out = senders.test_all(s, notify_factory=fake_factory(set()), target_id="cccccccc")
+    out = senders.test_all(s, "notify", notify_factory=fake_factory(set()), target_id="cccccccc")
     assert out["targets"] == []
 
 
@@ -219,31 +223,45 @@ def test_test_all_factory_exception_is_reported_without_url():
         raise RuntimeError("bad " + urls[0])
 
     s = {**DEFAULTS, "targets": [T1]}
-    out = senders.test_all(s, notify_factory=boom)
+    out = senders.test_all(s, "notify", notify_factory=boom)
     assert out["targets"][0]["ok"] is False
     assert "hunter2" not in repr(out)
 
 
-def test_test_all_pings():
-    s = {**DEFAULTS, "ping_url": "https://p/ok", "fail_ping_url": "https://p/fail?tok=SECRET"}
+def test_test_all_ping_sends_fail_first_then_ok_and_no_notifications():
+    s = {**DEFAULTS, "targets": [T1], "ping_url": "https://p/ok", "fail_ping_url": "https://p/ok/fail?tok=SECRET"}
     calls = []
 
     def pinger(url):
         calls.append(url)
         return (url.endswith("ok"), None if url.endswith("ok") else "HTTP 500")
 
-    out = senders.test_all(s, pinger=pinger)
-    assert calls == ["https://p/ok", "https://p/fail?tok=SECRET"]
+    def no_notify(urls):
+        raise AssertionError("a ping test must not notify")
+
+    out = senders.test_all(s, "ping", notify_factory=no_notify, pinger=pinger)
+    assert calls == ["https://p/ok/fail?tok=SECRET", "https://p/ok"]
+    assert out["kind"] == "ping" and out["targets"] == []
     assert out["pings"] == [
-        {"which": "ping_url", "ok": True, "error": None},
         {"which": "fail_ping_url", "ok": False, "error": "HTTP 500"},
+        {"which": "ping_url", "ok": True, "error": None},
     ]
+    assert "first" in out["note"] and "SECRET" not in repr(out)
 
 
 def test_test_all_only_set_pings():
     s = {**DEFAULTS, "ping_url": "https://p/ok", "fail_ping_url": ""}
-    out = senders.test_all(s, pinger=lambda u: (True, None))
-    assert [p["which"] for p in out["pings"]] == ["ping_url"]
+    out = senders.test_all(s, "ping", pinger=lambda u: (True, None))
+    assert [p["which"] for p in out["pings"]] == ["ping_url"] and "note" not in out
+    s = {**DEFAULTS, "ping_url": "", "fail_ping_url": "https://p/f"}
+    out = senders.test_all(s, "ping", pinger=lambda u: (True, None))
+    assert [p["which"] for p in out["pings"]] == ["fail_ping_url"]
+
+
+def test_test_all_rejects_bad_kind():
+    for kind in (None, "", "both", 5):
+        with pytest.raises(ValueError):
+            senders.test_all(DEFAULTS, kind)
 
 
 # --- apprise_notifier -------------------------------------------------------

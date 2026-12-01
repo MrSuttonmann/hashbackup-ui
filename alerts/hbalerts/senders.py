@@ -152,15 +152,29 @@ def _test_target(target, notify_factory, name):
     return {"id": target["id"], "target": redact(target["url"]), "ok": bool(ok), "error": error}
 
 
-def test_all(settings, notify_factory=apprise_notifier, pinger=ping, target_id=None):
-    targets = settings.get("targets", [])
-    if target_id is not None:
-        targets = [t for t in targets if t["id"] == target_id]
-    name = settings.get("name", "")
-    results = {"targets": [_test_target(t, notify_factory, name) for t in targets], "pings": []}
-    for which in ("ping_url", "fail_ping_url"):
+TEST_KINDS = ("notify", "ping")
+
+
+def test_all(settings, kind, notify_factory=apprise_notifier, pinger=ping, target_id=None):
+    """Send a test. ``kind`` "notify": every target (or the one with
+    ``target_id``), no pings. ``kind`` "ping": the failure ping first and the
+    OK ping last, so a Healthchecks-style monitor ends up "up"."""
+    if kind not in TEST_KINDS:
+        raise ValueError("Test kind must be \"notify\" or \"ping\".")
+    results = {"kind": kind, "targets": [], "pings": []}
+    if kind == "notify":
+        targets = settings.get("targets", [])
+        if target_id is not None:
+            targets = [t for t in targets if t["id"] == target_id]
+        name = settings.get("name", "")
+        results["targets"] = [_test_target(t, notify_factory, name) for t in targets]
+        return results
+    for which in ("fail_ping_url", "ping_url"):
         url = settings.get(which, "")
         if url:
             ok, error = pinger(url)
             results["pings"].append({"which": which, "ok": ok, "error": error})
+    if len(results["pings"]) == 2:
+        results["note"] = ("The failure ping was sent first and the OK ping last, "
+                           "so your monitor should end up showing as up.")
     return results
