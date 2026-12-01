@@ -13,13 +13,16 @@ from urllib.parse import quote
 
 from flask import Flask, Response, jsonify, render_template, request
 
-from hbversions import parse_versions
+from datetime import datetime, timezone
+
+from hbversions import parse_versions, to_utc
 
 SOCKET_PATH = os.environ.get("HB_SOCKET", "/run/hbui/helper.sock")
 START_PATH = os.environ.get("HB_START_PATH", "/")
 UI_USER = os.environ.get("UI_USER", "admin")
 UI_PASSWORD = os.environ.get("UI_PASSWORD", "")
 AUTH_OFF = os.environ.get("UI_AUTH", "on").strip().lower() == "off"
+ALERTS_SOCKET = os.environ.get("ALERTS_SOCKET", "/run/hbui-alerts/alerts.sock")
 CACHE_TTL = int(os.environ.get("HB_CACHE_TTL", "300"))
 
 if not UI_PASSWORD and not AUTH_OFF:
@@ -36,11 +39,11 @@ class HelperError(Exception):
         self.status = status
 
 
-def call_helper(payload, timeout=300):
+def call_helper(payload, timeout=300, path=SOCKET_PATH):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(timeout)
-            s.connect(SOCKET_PATH)
+            s.connect(path)
             s.sendall(json.dumps(payload).encode() + b"\n")
             chunks = []
             while True:
@@ -60,6 +63,18 @@ def call_helper(payload, timeout=300):
         raise HelperError(reply.get("error", "The helper refused the request."),
                           409 if reply.get("busy") else 400)
     return reply
+
+
+ALERTS_DOWN = "Alerts aren't running: start the hb-alerts container."
+
+
+def call_alerts(payload, timeout=30):
+    try:
+        return call_helper(payload, timeout, path=ALERTS_SOCKET)
+    except HelperError as e:
+        if e.status == 503:
+            raise HelperError(ALERTS_DOWN, 503)
+        raise
 
 
 def hb_failed(reply):
@@ -410,3 +425,68 @@ def cancel(jid):
 @app.post("/api/jobs/<jid>/delete")
 def delete(jid):
     return jsonify(call_helper({"cmd": "delete", "id": jid}, timeout=120))
+
+
+# ---------------------------------------------------------------- status & alert settings
+
+def backup_facts(now):
+    """Newest backup and recent rows from the helper; problems become `error`, not an HTTP failure."""
+    out = {"newest": None, "recent": [], "error": None}
+    try:
+        reply = call_helper({"cmd": "versions"})
+        if hb_failed(reply):
+            raise HelperError("hb versions failed: " + " / ".join(tail(reply["lines"], 4)))
+    except HelperError as e:
+        out["error"] = str(e)
+        return out
+    rows = parse_versions(reply["lines"])
+    if rows:
+        top = rows[0]
+        start = to_utc(top["date"], reply.get("tz"), reply.get("utc_offset"))
+        out["newest"] = {
+            "version": top["version"], "date": top["date"],
+            "start_utc": start.isoformat() if start else None,
+            "age_hours": round((now - start).total_seconds() / 3600, 1) if start else None,
+            "duration": top["duration"], "files": top["files"], "space": top["space"]}
+    out["recent"] = [{k: r[k] for k in ("version", "date", "duration", "files", "space")}
+                     for r in rows[:14]]
+    return out
+
+
+@app.get("/api/status")
+def status():
+    now = datetime.now(timezone.utc)
+    backup = backup_facts(now)
+    alerts = alerts_error = overdue_hours = None
+    try:
+        alerts = call_alerts({"cmd": "status"})
+        overdue_hours = call_alerts({"cmd": "get_settings"})["settings"].get("overdue_hours")
+    except HelperError as e:
+        alerts, alerts_error = None, str(e)
+    return jsonify(backup=backup, alerts=alerts, alerts_error=alerts_error,
+                   overdue_hours=overdue_hours)
+
+
+@app.get("/api/alerts/settings")
+def alerts_settings():
+    return jsonify(call_alerts({"cmd": "get_settings"})["settings"])
+
+
+@app.post("/api/alerts/settings")
+def alerts_save():
+    changes = request.get_json(silent=True)
+    if not isinstance(changes, dict):
+        raise HelperError("Send the settings to change as a JSON object.", 400)
+    reply = call_alerts({"cmd": "save_settings", "changes": changes})
+    if reply.get("saved"):
+        return jsonify(settings=reply["settings"])
+    return jsonify(errors=reply.get("errors") or {"_": "The settings weren't saved."}), 400
+
+
+@app.post("/api/alerts/test")
+def alerts_test():
+    body = request.get_json(silent=True)
+    payload = {"cmd": "test"}
+    if isinstance(body, dict) and isinstance(body.get("target_id"), str):
+        payload["target_id"] = body["target_id"]
+    return jsonify(call_alerts(payload, timeout=60))
