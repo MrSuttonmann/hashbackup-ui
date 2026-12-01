@@ -480,8 +480,10 @@ def test_alerts_unreachable_503(client, monkeypatch): ...
 
 The spec promises the owner sees the Status and Settings screens before they're built.
 
-- [ ] **Step 1:** Make text or HTML mockups of both dialogs in the existing visual style (header buttons, `dialog.wide`, tables, `.notice` banners), covering: Status with a healthy backup; Status overdue with alerts down; Settings with two targets, field errors, and test results.
-- [ ] **Step 2:** Show them to the owner and record the agreed layout in this plan (below this task) before starting Task 10. **Do not start Task 10 without approval.**
+- [x] **Step 1:** Make text or HTML mockups of both dialogs in the existing visual style (header buttons, `dialog.wide`, tables, `.notice` banners), covering: Status with a healthy backup; Status overdue with alerts down; Settings with two targets, field errors, and test results.
+- [x] **Step 2:** Show them to the owner and record the agreed layout in this plan (below this task) before starting Task 10. **Do not start Task 10 without approval.**
+
+**Agreed layout (owner approved 2026-12-01):** header buttons `[Status] [Settings] [Backup stats]`. Status dialog "Backup status": newest backup line (version · local start · "x hours ago" · took), recent-versions table (Version / Started / Took / Files / Added, ≤14 rows), yellow overdue banner when hb-alerts reports a limit and it's exceeded, Alerts block (status, last check, last ping, active conditions, raw last error) or red "Alerts aren't running" banner; helper busy shows the busy text in the backup section. Settings dialog "Alert settings": redacted target list with per-target test results and Remove, Add URL input (pending until Save) with Apprise docs link, fields for name / overdue hours / check minutes / failed checks / restore notifications / include paths (with warning), ping + failure ping URLs (redacted placeholder, empty = keep, Clear sends "", Healthchecks `/fail` hint), field errors beside fields, buttons Send test notification / Send test ping / Cancel / Save, whole form disabled with the red banner when hb-alerts is unreachable.
 
 ---
 
