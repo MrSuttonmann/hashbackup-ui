@@ -40,6 +40,10 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=short
+          labels: |
+            org.opencontainers.image.title=hb-ui-${{ matrix.component }}
+            org.opencontainers.image.description=Unofficial browse-and-restore web UI for HashBackup. Not affiliated with or endorsed by HashBackup.
+            org.opencontainers.image.licenses=MIT
 
       - uses: docker/build-push-action@v6
         with:

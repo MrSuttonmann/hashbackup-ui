@@ -1,5 +1,7 @@
 # hb-ui: a browse-and-restore web UI for HashBackup
 
+> **hb-ui is an unofficial, community project.** It is not made, endorsed or supported by HashBackup or its author. Please report problems with hb-ui to this project's issue tracker, not to HashBackup support. HashBackup is a separate product with its own license; this project does not include or redistribute it.
+
 A small web UI for an existing HashBackup setup. It doesn't touch your backup jobs, destinations or config. You can:
 
 - browse any backup version, or jump to the backup from a given date
@@ -70,3 +72,7 @@ The hb binary is bind-mounted from the host, so upgrading HashBackup on the host
 `.github/workflows/docker-publish.yml` builds both images for `linux/amd64` and `linux/arm64`. Pull requests only build. Pushes to `main` publish `latest`, and tags like `v1.2.3` publish `1.2.3` and `1.2`. Every published build also gets a `sha-<commit>` tag.
 
 It needs two repository secrets: `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with read/write scope). Images go to that user's namespace unless you set a `DOCKERHUB_NAMESPACE` repository variable.
+
+## License
+
+hb-ui is released under the [MIT License](LICENSE). That covers hb-ui's own code only. HashBackup is a separate product under its own license terms, and you need your own copy of it. "HashBackup" is used here only to describe what this software works with.
