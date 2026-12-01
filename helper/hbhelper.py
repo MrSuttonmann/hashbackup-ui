@@ -19,11 +19,14 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import socketserver
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from datetime import datetime
 
 HB_BIN = os.environ.get("HB_BIN", "/usr/local/bin/hb")
@@ -39,6 +42,10 @@ LOCK_WAIT = float(os.environ.get("HB_LOCK_WAIT", "3"))
 JOBS_DIR = os.path.join(RESTORE_ROOT, ".hbui-jobs")
 TMP_ROOT = os.path.join(RESTORE_ROOT, ".hbui-tmp")
 MAX_REQUEST = 64 * 1024
+# The hb-alerts container (its own uid) may only read versions and jobs.
+# Every other caller, such as the web container, keeps full access.
+ALERTS_UID = int(os.environ.get("HB_ALERTS_UID", "10002"))
+ALERTS_COMMANDS = {"versions", "jobs"}
 JOB_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 FOLDER_RE = re.compile(r"^\d{8}-\d{6}-(?:latest|v\d+)-[0-9a-f]{8}$")
 
@@ -155,6 +162,15 @@ def locked(fn, *args, **kwargs):
 
 def run_info(cmd):
     return locked(run_capture, hb_argv(cmd), INFO_TIMEOUT)
+
+
+def tz_info():
+    """The helper's time zone. `hb versions` prints local times, so callers
+    need this to turn them into UTC."""
+    if hasattr(time, "tzset"):
+        time.tzset()
+    return {"tz": os.environ.get("TZ") or None,
+            "utc_offset": int(time.localtime().tm_gmtoff or 0)}
 
 
 def run_ls(version, path):
@@ -382,7 +398,9 @@ def list_jobs():
 def dispatch(req, wfile):
     """Returns a reply dict, or None if the command wrote its own reply."""
     cmd = req.get("cmd")
-    if cmd in ("versions", "stats"):
+    if cmd == "versions":
+        return {**run_info(cmd), **tz_info()}
+    if cmd == "stats":
         return run_info(cmd)
     if cmd == "ls":
         return run_ls(check_version(req.get("version")), check_path(req.get("path")))
@@ -405,6 +423,23 @@ def dispatch(req, wfile):
     raise Refused("That command isn't allowed.")
 
 
+def allowed(cmd, uid):
+    """Whether the peer with this uid may run cmd. Unknown uid (None) is not
+    restricted, so a platform without SO_PEERCRED behaves as before."""
+    if uid is not None and uid == ALERTS_UID:
+        return cmd in ALERTS_COMMANDS
+    return True
+
+
+def peer_uid(sock):
+    try:
+        creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                struct.calcsize("3i"))
+        return struct.unpack("3i", creds)[1]
+    except (AttributeError, OSError):
+        return None
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         try:
@@ -414,6 +449,8 @@ class Handler(socketserver.StreamRequestHandler):
             req = json.loads(raw)
             if not isinstance(req, dict):
                 raise Refused("Malformed request.")
+            if not allowed(req.get("cmd"), peer_uid(self.request)):
+                raise Refused("That command isn't allowed.")
             result = dispatch(req, self.wfile)
             if result is None:
                 return
@@ -446,6 +483,8 @@ def main():
         log(f"WARNING: {HB_BIN} is missing or not executable; check the hb binary mount")
     if not os.path.exists(os.path.join(BACKUP_DIR, "key.conf")):
         log(f"WARNING: no key.conf in {BACKUP_DIR}; check the backup directory mount")
+    if not hasattr(socket, "SO_PEERCRED"):
+        log("WARNING: SO_PEERCRED is unavailable; callers are not told apart by uid")
     load_jobs()
     os.makedirs(os.path.dirname(SOCKET_PATH), exist_ok=True)
     if os.path.exists(SOCKET_PATH):
