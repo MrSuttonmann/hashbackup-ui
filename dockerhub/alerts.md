@@ -2,6 +2,8 @@
 
 > **Unofficial.** hb-ui is a community project. It is not made, endorsed or supported by HashBackup or its author. HashBackup is not included in this image.
 
+> **Maintenance mode.** HashBackup is no longer maintained, so hb-ui gets bug and security fixes only, no new features. It's for people who already run HashBackup.
+
 The backup watcher in hb-ui, a browse-and-restore UI for an existing HashBackup setup. It runs alongside [`mrsuttonmann/hb-ui-helper`](https://hub.docker.com/r/mrsuttonmann/hb-ui-helper) and [`mrsuttonmann/hb-ui-web`](https://hub.docker.com/r/mrsuttonmann/hb-ui-web).
 
 It asks the helper for `hb versions` every 15 minutes by default and works out how old your newest backup is. It can send a notification (through [Apprise](https://github.com/caronc/apprise/wiki)) when a backup is overdue, when hb can't be read, and as soon as a restore finishes. It can also ping a heartbeat URL (Healthchecks, Uptime Kuma and similar) after each check, and it serves `GET /health` on port 8081 for monitors that poll. Everything is configured in the hb-ui web UI's Settings screen, not with environment variables.

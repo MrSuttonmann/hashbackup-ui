@@ -2,6 +2,8 @@
 
 > **hb-ui is an unofficial, community project.** It is not made, endorsed or supported by HashBackup or its author. Please report problems with hb-ui to this project's issue tracker, not to HashBackup support. HashBackup is a separate product with its own license; this project does not include or redistribute it.
 
+> **Maintenance mode.** HashBackup itself is no longer maintained, so hb-ui is in maintenance mode: it will get bug and security fixes, but no new features. It's meant for people who already run HashBackup. If you're choosing a backup tool today, pick one that's actively maintained.
+
 A small web UI for an existing HashBackup setup. It doesn't touch your backup jobs, destinations or config. You can:
 
 - browse any backup version, or jump to the backup from a given date

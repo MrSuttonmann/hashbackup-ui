@@ -2,6 +2,8 @@
 
 > **Unofficial.** hb-ui is a community project. It is not made, endorsed or supported by HashBackup or its author. HashBackup is not included in this image.
 
+> **Maintenance mode.** HashBackup is no longer maintained, so hb-ui gets bug and security fixes only, no new features. It's for people who already run HashBackup.
+
 The web front end of hb-ui, a browse-and-restore UI for an existing HashBackup setup. It runs alongside [`mrsuttonmann/hb-ui-helper`](https://hub.docker.com/r/mrsuttonmann/hb-ui-helper), which runs your host's `hb` binary. This container never sees your backup: it only talks to the helper over a Unix socket, runs as uid 10001 with no capabilities and has a read-only filesystem.
 
 - Browse any backup version, or jump to a date
