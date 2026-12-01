@@ -214,3 +214,48 @@ def test_apprise_notifier_reports_apprise_result(monkeypatch):
     monkeypatch.setattr(senders.apprise, "Apprise", FakeApprise)
     assert senders.apprise_notifier(["a://x", "b://y"])("t", "b") is True
     assert senders.apprise_notifier(["a://x"])("t", "b") is False
+
+
+def test_apprise_unparseable_url_not_leaked(capsys, caplog):
+    caplog.set_level(0)
+    notify = senders.apprise_notifier(["bogus://user:TOPSECRET123@nowhere.invalid/TOPSECRET123"])
+    assert notify("t", "b") is False
+    err = capsys.readouterr()
+    assert "TOPSECRET123" not in err.err + err.out
+    assert "TOPSECRET123" not in caplog.text
+    assert all("TOPSECRET123" not in r.getMessage() for r in caplog.records)
+
+
+def test_apprise_skips_bad_target_but_sends_to_good(monkeypatch, capsys):
+    class FakeApprise:
+        def __init__(self):
+            self.urls = []
+
+        def add(self, u):
+            if u.startswith("bad"):
+                return False
+            self.urls.append(u)
+            return True
+
+        def notify(self, title, body):
+            return True
+
+    monkeypatch.setattr(senders.apprise, "Apprise", FakeApprise)
+    notify = senders.apprise_notifier(["bad://user:SEKRET99@h", "good://x"])
+    assert notify("t", "b") is True
+    err = capsys.readouterr().err
+    assert "hb-alerts: notification target" in err
+    assert "couldn't be loaded; skipping it" in err
+    assert "SEKRET99" not in err
+
+
+def test_apprise_no_target_loads_returns_false(monkeypatch):
+    class FakeApprise:
+        def add(self, u):
+            return False
+
+        def notify(self, title, body):
+            raise AssertionError("must not notify with no targets")
+
+    monkeypatch.setattr(senders.apprise, "Apprise", FakeApprise)
+    assert senders.apprise_notifier(["bad://a", "bad://b"])("t", "b") is False

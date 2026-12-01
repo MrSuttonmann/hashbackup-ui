@@ -3,6 +3,7 @@
 Nothing here logs or returns a raw target/ping URL; they contain secrets.
 """
 import copy
+import logging
 import socket
 import sys
 import urllib.error
@@ -13,6 +14,13 @@ import apprise
 from .settings import redact
 
 
+# Apprise logs target URLs/hosts; keep it silent and off the last-resort handler.
+_apprise_log = logging.getLogger("apprise")
+_apprise_log.setLevel(logging.CRITICAL + 1)
+_apprise_log.addHandler(logging.NullHandler())
+_apprise_log.propagate = False
+
+
 def _log(msg):
     print(f"hb-alerts: {msg}", file=sys.stderr, flush=True)
 
@@ -21,8 +29,14 @@ def apprise_notifier(urls):
     def notify(title, body):
         try:
             ap = apprise.Apprise()
+            loaded = 0
             for url in urls:
-                ap.add(url)
+                if ap.add(url):
+                    loaded += 1
+                else:
+                    _log(f"notification target {redact(url)} couldn't be loaded; skipping it")
+            if not loaded:
+                return False
             return bool(ap.notify(title=title, body=body))
         except Exception as exc:
             _log(f"notification failed ({type(exc).__name__})")
