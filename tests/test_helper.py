@@ -97,3 +97,42 @@ def test_socket_refuses_when_peer_lookup_fails(monkeypatch):
         server.shutdown()
         server.server_close()
     assert reply["ok"] is False and "isn't allowed" in reply["error"]
+
+
+# ---------------------------------------------------------------- jobs_wait
+
+def test_alerts_uid_may_wait_for_jobs():
+    assert allowed("jobs_wait", 10002)
+
+
+def test_wait_jobs_without_since_answers_at_once():
+    reply = hbhelper.wait_jobs(None, timeout=5)
+    assert reply["gen"] == hbhelper.JOBS_GEN and isinstance(reply["jobs"], list)
+
+
+def test_wait_jobs_times_out_with_same_gen():
+    gen = hbhelper.wait_jobs(None)["gen"]
+    assert hbhelper.wait_jobs(gen, timeout=0.05)["gen"] == gen
+
+
+def test_wait_jobs_wakes_when_a_restore_finishes():
+    gen = hbhelper.wait_jobs(None)["gen"]
+    got = {}
+    t = threading.Thread(target=lambda: got.update(hbhelper.wait_jobs(gen, timeout=10)))
+    t.start()
+    threading.Event().wait(0.1)
+    with hbhelper.JOBS_LOCK:
+        hbhelper.jobs_changed()
+    t.join(5)
+    assert not t.is_alive() and got["gen"] != gen
+
+
+@pytest.mark.parametrize("since", ["1", 1.5, True, [1]])
+def test_wait_jobs_rejects_bad_since(since):
+    with pytest.raises(hbhelper.Refused):
+        hbhelper.wait_jobs(since, timeout=0)
+
+
+def test_jobs_wait_dispatch():
+    reply = hbhelper.dispatch({"cmd": "jobs_wait"}, None)
+    assert set(reply) == {"jobs", "gen"}

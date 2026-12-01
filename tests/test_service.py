@@ -46,6 +46,8 @@ class FakeHelper:
             return {"ok": True, "lines": table(self.version, start), "code": 0, "tz": "UTC", "utc_offset": 0}
         if req["cmd"] == "jobs":
             return {"ok": True, "jobs": self.jobs}
+        if req["cmd"] == "jobs_wait":
+            return {"ok": True, "jobs": self.jobs, "gen": 1}
         return {"ok": False, "error": "That command isn't allowed."}
 
 
@@ -406,6 +408,100 @@ def test_run_forever_wakes_on_save(tmp_path):
         svc.stop()
         t.join(2)
     assert not t.is_alive()
+
+
+# ---------------------------------------------------------------- restore watcher
+
+JOB = {"id": "j1", "status": "done", "version": 3, "folder": "f", "path": "p",
+       "started": "2026-12-01T10:00:00", "finished": "2026-12-01T10:01:00"}
+
+
+class ScriptedHelper:
+    """Answers jobs_wait from a list of replies, then stops the service."""
+    def __init__(self, replies):
+        self.replies, self.requests, self.svc = list(replies), [], None
+
+    def __call__(self, req):
+        self.requests.append(req)
+        if not self.replies:
+            self.svc.stop()
+            return {"ok": False, "error": "done"}
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+
+def _watch(tmp_path, replies, notify=None):
+    helper = ScriptedHelper(replies)
+    svc = make(tmp_path, helper, notify)
+    helper.svc = svc
+    t = threading.Thread(target=svc.watch_jobs, kwargs={"retry": 0}, daemon=True)
+    t.start()
+    t.join(5)
+    assert not t.is_alive()
+    return svc, helper
+
+
+def test_watcher_announces_a_restore_as_it_finishes(tmp_path):
+    write_settings(tmp_path, targets=[TARGET])
+    notify = FakeNotify()
+    svc, helper = _watch(tmp_path, [
+        {"ok": True, "jobs": [], "gen": 7},
+        {"ok": True, "jobs": [JOB], "gen": 8},
+    ], notify)
+    assert [r.get("since") for r in helper.requests[:3]] == [None, 7, 8]
+    assert len(notify.sent) == 1 and "restore completed" in notify.sent[0][0]
+    assert svc.state["seen_jobs"] == ["j1"]
+    saved = json.load(open(os.path.join(str(tmp_path), "state.json")))
+    assert saved["seen_jobs"] == ["j1"]
+
+
+def test_watcher_first_look_marks_old_restores_seen(tmp_path):
+    write_settings(tmp_path, targets=[TARGET])
+    notify = FakeNotify()
+    svc, _ = _watch(tmp_path, [{"ok": True, "jobs": [JOB], "gen": 1}], notify)
+    assert notify.sent == [] and svc.state["seen_jobs"] == ["j1"]
+
+
+def test_watcher_ignores_a_timeout_with_no_change(tmp_path):
+    write_settings(tmp_path, targets=[TARGET])
+    notify = FakeNotify()
+    svc, helper = _watch(tmp_path, [
+        {"ok": True, "jobs": [], "gen": 1},
+        {"ok": True, "jobs": [JOB], "gen": 1},  # same gen: nothing finished
+    ], notify)
+    assert notify.sent == []
+
+
+def test_watcher_survives_errors_and_old_helpers(tmp_path, capsys):
+    write_settings(tmp_path, targets=[TARGET])
+    notify = FakeNotify()
+    _watch(tmp_path, [
+        {"ok": False, "error": "That command isn't allowed."},
+        service.HelperUnavailable("Can't reach the helper."),
+        "not a dict",
+        {"ok": True, "jobs": [], "gen": 1},
+        {"ok": True, "jobs": [JOB], "gen": 2},
+    ], notify)
+    err = capsys.readouterr().err
+    # One warning for the first run of failures, however many; the last line
+    # is the script running out.
+    first, _, _ = err.partition("watching restores again")
+    assert first.count("can't watch restores") == 1 and "watching restores again" in err
+    assert len(notify.sent) == 1
+
+
+def test_watcher_and_check_announce_a_restore_once(tmp_path):
+    write_settings(tmp_path, targets=[TARGET])
+    notify = FakeNotify()
+    svc, _ = _watch(tmp_path, [
+        {"ok": True, "jobs": [], "gen": 1},
+        {"ok": True, "jobs": [JOB], "gen": 2},
+    ], notify)
+    svc.call_helper = FakeHelper(hours_ago=1, jobs=[JOB])
+    svc.check_once()
+    assert len(notify.sent) == 1
 
 
 # ---------------------------------------------------------------- health HTTP

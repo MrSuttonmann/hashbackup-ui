@@ -154,6 +154,14 @@ def evaluate(state, settings, result, jobs, now):
     return st
 
 
+def evaluate_jobs(state, settings, jobs):
+    """Advance the state for a restore-list change alone; returns a new state
+    dict. The backup check result is left as it is."""
+    st = copy.deepcopy(state)
+    _restore_events(st, settings, jobs)
+    return st
+
+
 def health(state, settings, now):
     """Return (http status, body) for the /health endpoint."""
     start = _parse_iso(state.get("newest_start_utc"))

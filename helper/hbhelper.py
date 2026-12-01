@@ -47,7 +47,7 @@ MAX_REQUEST = 64 * 1024
 # The hb-alerts container (its own uid) may only read versions and jobs.
 # Every other caller, such as the web container, keeps full access.
 ALERTS_UID = int(os.environ.get("HB_ALERTS_UID", "10002"))
-ALERTS_COMMANDS = {"versions", "jobs"}
+ALERTS_COMMANDS = {"versions", "jobs", "jobs_wait"}
 JOB_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 FOLDER_RE = re.compile(r"^\d{8}-\d{6}-(?:latest|v\d+)-[0-9a-f]{8}$")
 
@@ -64,6 +64,12 @@ JOBS = {}
 PROCS = {}
 CANCELLED = set()
 JOBS_LOCK = threading.Lock()
+# Bumped whenever a restore finishes, so jobs_wait callers hear about it at
+# once. It starts at a random value so a restarted helper never matches a
+# number a caller saw before the restart.
+JOBS_CHANGED = threading.Condition(JOBS_LOCK)
+JOBS_GEN = secrets.randbelow(2 ** 31)
+JOBS_WAIT = 110  # seconds; keeps a jobs_wait reply inside the caller's timeout
 
 
 class Refused(Exception):
@@ -341,7 +347,29 @@ def restore_worker(job, target):
         CANCELLED.discard(jid)
         job.update(status=status, code=code, finished=now())
         save_job(job)
+        jobs_changed()
     log(f"restore {jid} {status} (exit {code})")
+
+
+def jobs_changed():
+    """Wake jobs_wait callers. The caller must hold JOBS_LOCK."""
+    global JOBS_GEN
+    JOBS_GEN = (JOBS_GEN + 1) % 2 ** 31
+    JOBS_CHANGED.notify_all()
+
+
+def wait_jobs(since, timeout=None):
+    """Block until a restore finishes after the caller's last look (``since``,
+    the ``gen`` it was last given), or until the timeout; then return the job
+    list with the current gen. ``since`` None answers at once."""
+    if since is not None and (isinstance(since, bool) or not isinstance(since, int)):
+        raise Refused("Malformed request.")
+    with JOBS_CHANGED:
+        if since is not None:
+            JOBS_CHANGED.wait_for(lambda: JOBS_GEN != since,
+                                  JOBS_WAIT if timeout is None else timeout)
+        gen = JOBS_GEN
+    return {"jobs": list_jobs(), "gen": gen}
 
 
 def cancel_job(jid):
@@ -426,6 +454,8 @@ def dispatch(req, wfile):
                                      check_path(req.get("path")))}
     if cmd == "jobs":
         return {"jobs": list_jobs(), "download_max": DOWNLOAD_MAX}
+    if cmd == "jobs_wait":
+        return wait_jobs(req.get("since"))
     if cmd == "job":
         return {"job": get_job(check_job_id(req.get("id")))}
     if cmd == "cancel":

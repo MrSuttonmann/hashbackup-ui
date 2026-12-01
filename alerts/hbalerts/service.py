@@ -22,6 +22,9 @@ MAX_REQUEST = 64 * 1024
 # answering "busy", then gives hb versions up to HB_INFO_TIMEOUT (120 s);
 # this leaves room for both.
 HELPER_TIMEOUT = 200
+# How long to wait before asking again when the restore watcher can't reach
+# the helper (or the helper is too old to support jobs_wait).
+JOBS_RETRY = 60
 _ACTIVE = ("overdue", "error")
 
 
@@ -153,7 +156,19 @@ class Service:
             if reply and reply.get("ok") and isinstance(reply.get("jobs"), list):
                 jobs = reply["jobs"]
         now = self.clock()
-        state = monitor.evaluate(self.state, cfg, result, jobs, now)
+        state = self._deliver(monitor.evaluate(self.state, cfg, result, jobs, now), cfg, now)
+        # Ping by the evaluated result (what /health reports), not the raw
+        # classification: an "ok" read can still be overdue or have no date.
+        kind = "busy" if result["kind"] == "busy" else state["last_result"]
+        url = senders.ping_url_for(state, cfg, kind)
+        if url:
+            ok, error = self.pinger(url)
+            self.last_ping = {"ok": ok, "error": error, "at": now.isoformat()}
+            if not ok:
+                log(f"ping failed: {error}")
+
+    def _deliver(self, state, cfg, now):
+        """Send pending notifications, then store and save the new state."""
         before = len(state["pending"])
         state, report = senders.send_pending(state, cfg["targets"], self.notify_factory)
         if report["sent"] or report["failed"]:
@@ -166,17 +181,44 @@ class Service:
             _write_json(self.state_path, state)
         except OSError as e:
             log(f"can't save state ({e.strerror or type(e).__name__})")
-        # Ping by the evaluated result (what /health reports), not the raw
-        # classification: an "ok" read can still be overdue or have no date.
-        kind = "busy" if result["kind"] == "busy" else state["last_result"]
-        url = senders.ping_url_for(state, cfg, kind)
-        if url:
-            ok, error = self.pinger(url)
-            self.last_ping = {"ok": ok, "error": error, "at": now.isoformat()}
+        return state
+
+    # -- restore watcher
+
+    def jobs_changed(self, jobs):
+        """Announce restores that finished since the last look."""
+        with self._check_lock:
+            try:
+                cfg = self.settings
+                self._deliver(monitor.evaluate_jobs(self.state, cfg, jobs), cfg, self.clock())
+            except Exception as e:  # noqa: BLE001 - the watcher must keep running
+                log(f"restore check failed ({type(e).__name__})")
+
+    def watch_jobs(self, retry=JOBS_RETRY):
+        """Hear about finished restores as they happen, by asking the helper to
+        answer only once its restore list changes. The 15-minute check still
+        looks at restores too, so nothing is lost if this falls behind."""
+        gen, warned = None, False
+        while not self._stop.is_set():
+            reply, error = self._ask({"cmd": "jobs_wait", "since": gen})
+            ok = (reply and reply.get("ok") and isinstance(reply.get("jobs"), list)
+                  and isinstance(reply.get("gen"), int))
             if not ok:
-                log(f"ping failed: {error}")
+                if not warned:
+                    detail = error or (reply or {}).get("error") or "unexpected reply"
+                    log(f"can't watch restores ({detail}); they'll be noticed at the next check")
+                    warned = True
+                self._stop.wait(retry)
+                continue
+            if warned:
+                log("watching restores again")
+                warned = False
+            if reply["gen"] != gen:
+                gen = reply["gen"]
+                self.jobs_changed(reply["jobs"])
 
     def run_forever(self):
+        threading.Thread(target=self.watch_jobs, daemon=True).start()
         while not self._stop.is_set():
             self.check_once()
             self._wake.wait(self.settings["check_minutes"] * 60)
