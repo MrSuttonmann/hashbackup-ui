@@ -115,6 +115,8 @@ The hb binary is bind-mounted from the host, so upgrading HashBackup on the host
 
 It needs two repository secrets: `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with read/write scope). Images go to that user's namespace unless you set a `DOCKERHUB_NAMESPACE` repository variable.
 
+To keep the Docker Hub overviews in sync, add a third secret, `DOCKERHUB_README_TOKEN`: a Docker Hub access token with Read, Write & Delete scope. Pushes to `main` then publish `dockerhub/web.md` and `dockerhub/helper.md` as the two repos' overviews. Without the secret, that step is skipped.
+
 ## License
 
 hb-ui is released under the [MIT License](LICENSE). That covers hb-ui's own code only. HashBackup is a separate product under its own license terms, and you need your own copy of it. "HashBackup" is used here only to describe what this software works with.
