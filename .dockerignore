@@ -1,0 +1,9 @@
+# Build context is the repo root. Send Docker only what the images need,
+# so secrets (.env) and local clutter never leave the machine.
+*
+!shared/
+!helper/
+!web/
+!alerts/
+**/__pycache__
+**/*.pyc

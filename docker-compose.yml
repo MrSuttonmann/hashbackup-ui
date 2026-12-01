@@ -1,8 +1,9 @@
 services:
   hb-helper:
     image: ${HBUI_IMAGE_NS:-mrsuttonmann}/hb-ui-helper:${HBUI_TAG:-latest}
-    build: ./helper
+    build: { context: ., dockerfile: helper/Dockerfile }
     container_name: hbui-helper
+    networks: [default]
     restart: unless-stopped
     init: true
     # Root, because hb needs it, but only with the capabilities a restore
@@ -31,8 +32,9 @@ services:
 
   hb-web:
     image: ${HBUI_IMAGE_NS:-mrsuttonmann}/hb-ui-web:${HBUI_TAG:-latest}
-    build: ./web
+    build: { context: ., dockerfile: web/Dockerfile }
     container_name: hbui-web
+    networks: [default]
     restart: unless-stopped
     init: true
     depends_on: [hb-helper]
@@ -48,10 +50,40 @@ services:
       HB_START_PATH: ${HB_START_PATH:-/}
     volumes:
       - hbui-sock:/run/hbui
+      - hbui-alerts-sock:/run/hbui-alerts
     ports:
       # Localhost only by default: put it behind your reverse proxy,
       # or change to e.g. "8088:8080" to reach it on your LAN.
       - "${UI_BIND:-127.0.0.1:8088}:8080"
 
+  # Checks that backups are recent and sends notifications and pings.
+  # Settings are edited in the UI. On its own network so it can't reach hb-web.
+  hb-alerts:
+    image: ${HBUI_IMAGE_NS:-mrsuttonmann}/hb-ui-alerts:${HBUI_TAG:-latest}
+    build: { context: ., dockerfile: alerts/Dockerfile }
+    container_name: hbui-alerts
+    restart: unless-stopped
+    init: true
+    depends_on: [hb-helper]
+    user: "10002:10002"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - hbui-sock:/run/hbui
+      - hbui-alerts-sock:/run/hbui-alerts
+      - hbui-alerts:/data
+    networks: [alerts]
+    ports:
+      # Health URL (GET /health), localhost only by default.
+      - "${ALERTS_BIND:-127.0.0.1:8089}:8081"
+
 volumes:
   hbui-sock:
+  hbui-alerts:
+  hbui-alerts-sock:
+
+networks:
+  default: {}
+  alerts: {}

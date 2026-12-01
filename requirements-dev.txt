@@ -1,0 +1,3 @@
+-r alerts/requirements.txt
+-r web/requirements.txt
+pytest

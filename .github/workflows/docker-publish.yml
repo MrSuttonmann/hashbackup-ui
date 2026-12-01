@@ -16,11 +16,27 @@ env:
   HAS_README_TOKEN: ${{ secrets.DOCKERHUB_README_TOKEN != '' }}
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - run: pytest -v
+      - name: Check compose file
+        run: docker compose config -q
+        env:
+          HB_BACKUP_DIR: /tmp
+          UI_PASSWORD: x
+
   build:
+    needs: test
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        component: [web, helper]
+        component: [web, helper, alerts]
     steps:
       - uses: actions/checkout@v7
 
@@ -51,7 +67,8 @@ jobs:
 
       - uses: docker/build-push-action@v7
         with:
-          context: ./${{ matrix.component }}
+          context: .
+          file: ./${{ matrix.component }}/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}

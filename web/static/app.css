@@ -187,6 +187,50 @@ pre {
 }
 .actions { display: flex; justify-content: flex-end; gap: 0.5rem; }
 
+/* Status and alert settings dialogs */
+.header-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
+#status-dialog h3, #settings-dialog h3 { font-size: 0.88rem; font-weight: 650; margin: 0 0 0.5rem; }
+#status-dialog .notice, #settings-dialog .notice { border-radius: 6px; margin: 0 0 1rem; }
+#status-alerts pre { max-height: 12rem; margin: 0 0 0.75rem; }
+.panel { margin: 0 0 1.25rem; }
+.panel p { margin: 0 0 0.4rem; }
+.panel .table-wrap { margin-bottom: 0.25rem; }
+.panel th, .panel td { padding: 0.35rem 0.75rem; }
+.kv { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-bottom: 1rem; }
+.kv .k { font-weight: 600; }
+.bad, .field-error, .test-result.bad { color: var(--bad); }
+.test-result.ok { color: var(--ok); }
+.test-result, .field-error, .field-warn, .field-hint { font-size: 0.85rem; overflow-wrap: anywhere; }
+.field-warn { color: var(--warn-ink); }
+.field-hint { color: var(--muted); }
+.field-error:empty, .test-result:empty { display: none; }
+
+fieldset.settings { border: 0; margin: 0; padding: 0; min-width: 0; }
+.fields { display: grid; gap: 0.75rem; }
+.field { display: grid; gap: 0.2rem; justify-items: start; }
+.field > label { font-size: 0.85rem; color: var(--muted); }
+.field > label.check { color: var(--ink); font-size: 0.92rem; display: flex; gap: 0.5rem; align-items: center; }
+.inline-field { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+input.n { width: 5.5rem; }
+#set-name { width: min(20rem, 100%); }
+.add-row { display: flex; gap: 0.5rem; width: 100%; max-width: 36rem; }
+.add-row input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 0.85rem; }
+.panel > .add-row { margin: 0.5rem 0; }
+
+.target-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+.target-list li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem;
+  padding: 0.35rem 0.6rem; border: 1px solid var(--rule); border-radius: 6px;
+}
+.target-list li.muted { border-style: dashed; }
+.target-list .target-url { font-family: var(--mono); font-size: 0.85rem; overflow-wrap: anywhere; flex: 1 1 14rem; }
+.target-list button { padding: 0.2rem 0.6rem; font-size: 0.85rem; }
+.target-list .field-error { flex-basis: 100%; }
+.target-list li.removed .target-url { text-decoration: line-through; color: var(--muted); }
+.target-list li.pending { border-style: dashed; }
+.actions.split { justify-content: space-between; flex-wrap: wrap; }
+#settings-note:empty { display: none; }
+
 @media (max-width: 1100px) {
   .layout { grid-template-columns: 13rem minmax(0, 1fr); }
   .jobs { grid-column: 1 / -1; }

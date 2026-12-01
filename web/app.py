@@ -13,11 +13,16 @@ from urllib.parse import quote
 
 from flask import Flask, Response, jsonify, render_template, request
 
+from datetime import datetime, timezone
+
+from hbversions import parse_versions, to_utc
+
 SOCKET_PATH = os.environ.get("HB_SOCKET", "/run/hbui/helper.sock")
 START_PATH = os.environ.get("HB_START_PATH", "/")
 UI_USER = os.environ.get("UI_USER", "admin")
 UI_PASSWORD = os.environ.get("UI_PASSWORD", "")
 AUTH_OFF = os.environ.get("UI_AUTH", "on").strip().lower() == "off"
+ALERTS_SOCKET = os.environ.get("ALERTS_SOCKET", "/run/hbui-alerts/alerts.sock")
 CACHE_TTL = int(os.environ.get("HB_CACHE_TTL", "300"))
 
 if not UI_PASSWORD and not AUTH_OFF:
@@ -34,11 +39,11 @@ class HelperError(Exception):
         self.status = status
 
 
-def call_helper(payload, timeout=300):
+def call_helper(payload, timeout=300, path=SOCKET_PATH):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(timeout)
-            s.connect(SOCKET_PATH)
+            s.connect(path)
             s.sendall(json.dumps(payload).encode() + b"\n")
             chunks = []
             while True:
@@ -58,6 +63,23 @@ def call_helper(payload, timeout=300):
         raise HelperError(reply.get("error", "The helper refused the request."),
                           409 if reply.get("busy") else 400)
     return reply
+
+
+ALERTS_DOWN = ("Alerts aren't running: start the hb-alerts container "
+               "(it's in the current docker-compose.yml).")
+ALERTS_SLOW = "hb-alerts took too long to answer."
+TEST_KINDS = ("notify", "ping")
+
+
+def call_alerts(payload, timeout=30):
+    try:
+        return call_helper(payload, timeout, path=ALERTS_SOCKET)
+    except HelperError as e:
+        if e.status == 503:
+            raise HelperError(ALERTS_DOWN, 503)
+        if e.status == 504:
+            raise HelperError(ALERTS_SLOW, 504)
+        raise
 
 
 def hb_failed(reply):
@@ -81,8 +103,6 @@ PLAIN_PATH = re.compile(r"^(/.*)$")
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?")
 SIZE_TOKEN = re.compile(r"^\d[\d.,]*[KMGTP]?i?B?$", re.I)
 UNIT_TOKEN = re.compile(r"^[KMGTP]?i?B$", re.I)
-VERSION_ROW = re.compile(r"^\s*(\d+)\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?)\s*(.*)$")
-MOST_RECENT = re.compile(r"most recent backup version:?\s*(\d+)", re.I)
 KINDS = {"d": "dir", "l": "link"}
 
 
@@ -238,49 +258,13 @@ def index():
     return render_template("index.html", start_path=norm_path(START_PATH))
 
 
-def parse_version_table(lines):
-    """hb's pipe-separated table:
-    Version | Owner  |     Backup Start    |      Backup End     |  Time  | Files | File Space | HB #
-       11   | 0 root | 2023-12-10 00:00:10 | 2023-12-10 00:01:51 | 1m 41s |  7253 |    45 MB   | 3077
-    """
-    header = None
-    rows = []
-    for line in lines:
-        if "|" not in line:
-            continue
-        cells = [c.strip() for c in line.split("|")]
-        if header is None:
-            if cells and cells[0].lower() == "version":
-                header = [c.lower() for c in cells]
-            continue
-        if not cells[0].isdigit():
-            continue  # the ----+---- rule, or anything unexpected
-        rec = dict(zip(header, cells))
-        files, space = rec.get("files", ""), rec.get("file space", "")
-        details = ", ".join(x for x in (
-            f"{files} file{'s' if files != '1' else ''}" if files else "",
-            space) if x)
-        rows.append({"version": int(cells[0]),
-                     "date": rec.get("backup start") or rec.get("backup date") or None,
-                     "details": details})
-    return rows
-
-
 @app.get("/api/versions")
 def versions():
     reply = call_helper({"cmd": "versions"})
     lines = reply["lines"]
     if hb_failed(reply):
         raise HelperError("hb versions failed: " + " / ".join(tail(lines, 4)))
-    rows = parse_version_table(lines) or [
-        {"version": int(m.group(1)), "date": m.group(2), "details": m.group(3).strip()}
-        for m in map(VERSION_ROW.match, lines) if m]
-    if not rows:
-        latest = next((int(m.group(1)) for m in map(MOST_RECENT.search, lines) if m), None)
-        if latest is not None:
-            rows = [{"version": v, "date": None, "details": ""}
-                    for v in range(latest, max(-1, latest - 500), -1)]
-    rows.sort(key=lambda r: r["version"], reverse=True)
+    rows = parse_versions(lines)
     return jsonify(versions=rows, raw=lines if not rows else [])
 
 
@@ -446,3 +430,71 @@ def cancel(jid):
 @app.post("/api/jobs/<jid>/delete")
 def delete(jid):
     return jsonify(call_helper({"cmd": "delete", "id": jid}, timeout=120))
+
+
+# ---------------------------------------------------------------- status & alert settings
+
+def backup_facts(now):
+    """Newest backup and recent rows from the helper; problems become `error`, not an HTTP failure."""
+    out = {"newest": None, "recent": [], "error": None}
+    try:
+        reply = call_helper({"cmd": "versions"})
+        if hb_failed(reply):
+            raise HelperError("hb versions failed: " + " / ".join(tail(reply["lines"], 4)))
+    except HelperError as e:
+        out["error"] = str(e)
+        return out
+    rows = parse_versions(reply["lines"])
+    if rows:
+        top = rows[0]
+        start = to_utc(top["date"], reply.get("tz"), reply.get("utc_offset"))
+        out["newest"] = {
+            "version": top["version"], "date": top["date"],
+            "start_utc": start.isoformat() if start else None,
+            "age_hours": round((now - start).total_seconds() / 3600, 1) if start else None,
+            "duration": top["duration"], "files": top["files"], "space": top["space"]}
+    out["recent"] = [{k: r[k] for k in ("version", "date", "duration", "files", "space")}
+                     for r in rows[:14]]
+    return out
+
+
+@app.get("/api/status")
+def status():
+    now = datetime.now(timezone.utc)
+    backup = backup_facts(now)
+    alerts = alerts_error = overdue_hours = None
+    try:
+        alerts = call_alerts({"cmd": "status"})
+        overdue_hours = alerts.get("overdue_hours")
+    except HelperError as e:
+        alerts, alerts_error = None, str(e)
+    return jsonify(backup=backup, alerts=alerts, alerts_error=alerts_error,
+                   overdue_hours=overdue_hours)
+
+
+@app.get("/api/alerts/settings")
+def alerts_settings():
+    return jsonify(settings=call_alerts({"cmd": "get_settings"})["settings"])
+
+
+@app.post("/api/alerts/settings")
+def alerts_save():
+    changes = request.get_json(silent=True)
+    if not isinstance(changes, dict):
+        raise HelperError("Send the settings to change as a JSON object.", 400)
+    reply = call_alerts({"cmd": "save_settings", "changes": changes})
+    if reply.get("saved"):
+        return jsonify(settings=reply["settings"])
+    return jsonify(errors=reply.get("errors") or {"_": "The settings weren't saved."}), 400
+
+
+@app.post("/api/alerts/test")
+def alerts_test():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or body.get("kind") not in TEST_KINDS:
+        raise HelperError('Say which test to send: "notify" or "ping".', 400)
+    payload = {"cmd": "test", "kind": body["kind"]}
+    if isinstance(body.get("target_id"), str):
+        payload["target_id"] = body["target_id"]
+    # Each target or ping can take Apprise's/urllib's own timeout, one after another.
+    return jsonify(call_alerts(payload, timeout=120))

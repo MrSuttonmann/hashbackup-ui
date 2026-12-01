@@ -2,6 +2,8 @@
 
 > **Unofficial.** hb-ui is a community project. It is not made, endorsed or supported by HashBackup or its author. HashBackup is not included in this image.
 
+> **Maintenance mode.** HashBackup is no longer maintained, so hb-ui gets bug and security fixes only, no new features. It's for people who already run HashBackup.
+
 The privileged half of hb-ui, a browse-and-restore UI for an existing HashBackup setup. It runs alongside [`mrsuttonmann/hb-ui-web`](https://hub.docker.com/r/mrsuttonmann/hb-ui-web).
 
 The helper runs your host's `hb` binary, bind-mounted read-only, against your backup directory. It accepts only `hb versions`, `stats`, `ls`, `ls -a` and `get`. Arguments are validated, there's no shell, and `get` always restores into a new, empty folder, never over the original files. It runs as root with only `CHOWN DAC_OVERRIDE FOWNER FSETID`, has no published ports and has a read-only root filesystem.

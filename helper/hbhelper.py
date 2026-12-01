@@ -2,8 +2,9 @@
 """
 hb-ui privileged helper.
 
-Runs as root (HashBackup needs it) and listens on a Unix socket shared only
-with the web container. It runs a fixed allowlist of HashBackup commands:
+Runs as root (HashBackup needs it) and listens on a Unix socket shared with
+hb-web and hb-alerts; what each caller may run is decided by its uid. It
+runs a fixed allowlist of HashBackup commands:
 
     versions, stats, ls, ls -a      read-only
     get                             restore, always into a NEW folder under /restore,
@@ -19,11 +20,14 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import socketserver
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from datetime import datetime
 
 HB_BIN = os.environ.get("HB_BIN", "/usr/local/bin/hb")
@@ -36,9 +40,14 @@ INFO_TIMEOUT = int(os.environ.get("HB_INFO_TIMEOUT", "120"))
 DOWNLOAD_TIMEOUT = int(os.environ.get("HB_DOWNLOAD_TIMEOUT", "600"))
 DOWNLOAD_MAX = int(float(os.environ.get("DOWNLOAD_MAX_MB", "50")) * 1024 * 1024)
 LOCK_WAIT = float(os.environ.get("HB_LOCK_WAIT", "3"))
+ZONEINFO_DIR = "/usr/share/zoneinfo"
 JOBS_DIR = os.path.join(RESTORE_ROOT, ".hbui-jobs")
 TMP_ROOT = os.path.join(RESTORE_ROOT, ".hbui-tmp")
 MAX_REQUEST = 64 * 1024
+# The hb-alerts container (its own uid) may only read versions and jobs.
+# Every other caller, such as the web container, keeps full access.
+ALERTS_UID = int(os.environ.get("HB_ALERTS_UID", "10002"))
+ALERTS_COMMANDS = {"versions", "jobs", "jobs_wait"}
 JOB_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 FOLDER_RE = re.compile(r"^\d{8}-\d{6}-(?:latest|v\d+)-[0-9a-f]{8}$")
 
@@ -55,6 +64,12 @@ JOBS = {}
 PROCS = {}
 CANCELLED = set()
 JOBS_LOCK = threading.Lock()
+# Bumped whenever a restore finishes, so jobs_wait callers hear about it at
+# once. It starts at a random value so a restarted helper never matches a
+# number a caller saw before the restart.
+JOBS_CHANGED = threading.Condition(JOBS_LOCK)
+JOBS_GEN = secrets.randbelow(2 ** 31)
+JOBS_WAIT = 110  # seconds; keeps a jobs_wait reply inside the caller's timeout
 
 
 class Refused(Exception):
@@ -155,6 +170,25 @@ def locked(fn, *args, **kwargs):
 
 def run_info(cmd):
     return locked(run_capture, hb_argv(cmd), INFO_TIMEOUT)
+
+
+def zone_name():
+    """TZ as a zone name, only if this container has that zone. Otherwise
+    (unset, a POSIX rule string, or a zone missing here) None, and consumers
+    fall back to the UTC offset, which is what the helper's clock really uses."""
+    name = (os.environ.get("TZ") or "").lstrip(":")
+    parts = name.split("/")
+    if not name or name.startswith("/") or any(p in ("", ".", "..") for p in parts):
+        return None
+    return name if os.path.isfile(os.path.join(ZONEINFO_DIR, *parts)) else None
+
+
+def tz_info():
+    """The helper's time zone. `hb versions` prints local times, so callers
+    need this to turn them into UTC."""
+    if hasattr(time, "tzset"):
+        time.tzset()
+    return {"tz": zone_name(), "utc_offset": int(time.localtime().tm_gmtoff or 0)}
 
 
 def run_ls(version, path):
@@ -313,7 +347,29 @@ def restore_worker(job, target):
         CANCELLED.discard(jid)
         job.update(status=status, code=code, finished=now())
         save_job(job)
+        jobs_changed()
     log(f"restore {jid} {status} (exit {code})")
+
+
+def jobs_changed():
+    """Wake jobs_wait callers. The caller must hold JOBS_LOCK."""
+    global JOBS_GEN
+    JOBS_GEN = (JOBS_GEN + 1) % 2 ** 31
+    JOBS_CHANGED.notify_all()
+
+
+def wait_jobs(since, timeout=None):
+    """Block until a restore finishes after the caller's last look (``since``,
+    the ``gen`` it was last given), or until the timeout; then return the job
+    list with the current gen. ``since`` None answers at once."""
+    if since is not None and (isinstance(since, bool) or not isinstance(since, int)):
+        raise Refused("Malformed request.")
+    with JOBS_CHANGED:
+        if since is not None:
+            JOBS_CHANGED.wait_for(lambda: JOBS_GEN != since,
+                                  JOBS_WAIT if timeout is None else timeout)
+        gen = JOBS_GEN
+    return {"jobs": list_jobs(), "gen": gen}
 
 
 def cancel_job(jid):
@@ -382,7 +438,9 @@ def list_jobs():
 def dispatch(req, wfile):
     """Returns a reply dict, or None if the command wrote its own reply."""
     cmd = req.get("cmd")
-    if cmd in ("versions", "stats"):
+    if cmd == "versions":
+        return {**run_info(cmd), **tz_info()}
+    if cmd == "stats":
         return run_info(cmd)
     if cmd == "ls":
         return run_ls(check_version(req.get("version")), check_path(req.get("path")))
@@ -396,6 +454,8 @@ def dispatch(req, wfile):
                                      check_path(req.get("path")))}
     if cmd == "jobs":
         return {"jobs": list_jobs(), "download_max": DOWNLOAD_MAX}
+    if cmd == "jobs_wait":
+        return wait_jobs(req.get("since"))
     if cmd == "job":
         return {"job": get_job(check_job_id(req.get("id")))}
     if cmd == "cancel":
@@ -403,6 +463,27 @@ def dispatch(req, wfile):
     if cmd == "delete":
         return delete_job(check_job_id(req.get("id")))
     raise Refused("That command isn't allowed.")
+
+
+def allowed(cmd, uid):
+    """Whether the peer with this uid may run cmd. Only the hb-alerts uid is
+    restricted. uid None means this platform has no SO_PEERCRED (see
+    peer_uid), so callers can't be told apart and keep the full command set,
+    as before uid checks existed; a failed lookup never gets here, because
+    the handler refuses it."""
+    if uid is not None and uid == ALERTS_UID:
+        return cmd in ALERTS_COMMANDS
+    return True
+
+
+def peer_uid(sock):
+    """Uid of the connected peer. None only where the platform has no
+    SO_PEERCRED at all; a failed lookup raises, and the caller refuses."""
+    if not hasattr(socket, "SO_PEERCRED"):
+        return None
+    creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                            struct.calcsize("3i"))
+    return struct.unpack("3i", creds)[1]
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -414,6 +495,14 @@ class Handler(socketserver.StreamRequestHandler):
             req = json.loads(raw)
             if not isinstance(req, dict):
                 raise Refused("Malformed request.")
+            try:
+                uid = peer_uid(self.request)
+            except (OSError, struct.error) as e:
+                # Fail closed: without a known uid we can't tell who is asking.
+                log(f"peer uid lookup failed: {e!r}")
+                raise Refused("That command isn't allowed.")
+            if not allowed(req.get("cmd"), uid):
+                raise Refused("That command isn't allowed.")
             result = dispatch(req, self.wfile)
             if result is None:
                 return
@@ -446,12 +535,15 @@ def main():
         log(f"WARNING: {HB_BIN} is missing or not executable; check the hb binary mount")
     if not os.path.exists(os.path.join(BACKUP_DIR, "key.conf")):
         log(f"WARNING: no key.conf in {BACKUP_DIR}; check the backup directory mount")
+    if not hasattr(socket, "SO_PEERCRED"):
+        log("WARNING: SO_PEERCRED is unavailable; callers are not told apart by uid")
     load_jobs()
     os.makedirs(os.path.dirname(SOCKET_PATH), exist_ok=True)
     if os.path.exists(SOCKET_PATH):
         os.unlink(SOCKET_PATH)
     server = Server(SOCKET_PATH, Handler)
-    # The socket lives in a volume shared only with the web container.
+    # The socket lives in a volume shared with hb-web and hb-alerts. Anyone who
+    # can reach it may connect; access is enforced by the peer's uid (allowed()).
     os.chmod(SOCKET_PATH, 0o666)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log(f"listening on {SOCKET_PATH}; backup dir {BACKUP_DIR}; restores go to {RESTORE_ROOT}")
