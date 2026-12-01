@@ -432,12 +432,13 @@ def allowed(cmd, uid):
 
 
 def peer_uid(sock):
-    try:
-        creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
-                                struct.calcsize("3i"))
-        return struct.unpack("3i", creds)[1]
-    except (AttributeError, OSError):
+    """Uid of the connected peer. None only where the platform has no
+    SO_PEERCRED at all; a failed lookup raises, and the caller refuses."""
+    if not hasattr(socket, "SO_PEERCRED"):
         return None
+    creds = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                            struct.calcsize("3i"))
+    return struct.unpack("3i", creds)[1]
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -449,7 +450,13 @@ class Handler(socketserver.StreamRequestHandler):
             req = json.loads(raw)
             if not isinstance(req, dict):
                 raise Refused("Malformed request.")
-            if not allowed(req.get("cmd"), peer_uid(self.request)):
+            try:
+                uid = peer_uid(self.request)
+            except (OSError, struct.error) as e:
+                # Fail closed: without a known uid we can't tell who is asking.
+                log(f"peer uid lookup failed: {e!r}")
+                raise Refused("That command isn't allowed.")
+            if not allowed(req.get("cmd"), uid):
                 raise Refused("That command isn't allowed.")
             result = dispatch(req, self.wfile)
             if result is None:

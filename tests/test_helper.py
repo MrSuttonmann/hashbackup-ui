@@ -54,3 +54,23 @@ def test_socket_refuses_alerts_uid(monkeypatch):
         server.shutdown()
         server.server_close()
     assert reply["ok"] is False and "isn't allowed" in reply["error"]
+
+
+def test_socket_refuses_when_peer_lookup_fails(monkeypatch):
+    # A bogus option number makes getsockopt raise OSError.
+    monkeypatch.setattr(socket, "SO_PEERCRED", 9999)
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "s.sock")
+    server = hbhelper.Server(path, hbhelper.Handler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        c = socket.socket(socket.AF_UNIX)
+        c.connect(path)
+        c.sendall(json.dumps({"cmd": "jobs"}).encode() + b"\n")
+        reply = json.loads(c.makefile().readline())
+        c.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert reply["ok"] is False and "isn't allowed" in reply["error"]
