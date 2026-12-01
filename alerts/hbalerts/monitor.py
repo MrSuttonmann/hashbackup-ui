@@ -8,6 +8,8 @@ from datetime import datetime, timedelta, timezone
 from hbversions import parse_versions, to_utc
 
 _FINISHED = ("done", "failed", "cancelled")
+_SEEN_CAP = 500
+_PUBLIC_ERRORS = ("No backups yet", "Couldn't read the date of the newest backup")
 
 
 def _hb_failed(reply):
@@ -89,7 +91,11 @@ def _restore_events(state, settings, jobs):
             if settings.get("include_paths"):
                 body += f" Path: {j.get('path')}."
             _event(state, settings, "restore", f"restore {result}", body)
-    state["seen_jobs"] = [j["id"] for j in jobs if j.get("status") in _FINISHED]
+    # Merge, don't replace: the helper lists only recent jobs, so an old job can
+    # reappear after another is deleted and must not be announced twice.
+    merged = list(state["seen_jobs"])
+    merged += [j["id"] for j in jobs if j.get("status") in _FINISHED and j["id"] not in seen]
+    state["seen_jobs"] = merged[-_SEEN_CAP:]
     state["initialized"] = True
 
 
@@ -152,8 +158,11 @@ def health(state, settings, now):
     start = _parse_iso(state.get("newest_start_utc"))
     age = round((now - start).total_seconds() / 3600, 1) if start else None
     status = state["last_result"]
+    err = state.get("last_error")
+    if err and err not in _PUBLIC_ERRORS:
+        err = "HashBackup couldn't be read"  # raw hb output may contain paths
     body = {"status": status, "newest_version": state.get("newest_version"),
             "newest_backup_utc": state.get("newest_start_utc"), "age_hours": age,
             "overdue_hours": settings["overdue_hours"], "last_check_utc": state.get("last_check_utc"),
-            "last_error": state.get("last_error")}
+            "last_error": err}
     return (503 if status in ("overdue", "error") else 200), body

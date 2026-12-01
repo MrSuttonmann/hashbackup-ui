@@ -204,4 +204,43 @@ def test_health_error_is_503():
     for _ in range(3):
         st = evaluate(st, S, err("boom"), [], NOW)
     code, body = health(st, S, NOW)
-    assert code == 503 and body["status"] == "error" and body["last_error"] == "boom"
+    assert code == 503 and body["status"] == "error" and body["last_error"] == "HashBackup couldn't be read"
+
+
+def test_seen_jobs_not_pruned_so_old_job_not_renotified():
+    jobs = [job(f"{i:08x}", "done") for i in range(51)]
+    st = evaluate(new_state(), S, ok(5, 1), jobs[:50], NOW)
+    st = evaluate(st, S, ok(5, 1), jobs[:50], NOW)
+    # job 50 was never listed before; drop one from the top so it comes into view
+    st = evaluate(st, S, ok(5, 1), jobs[1:], NOW)
+    assert [e["kind"] for e in st["pending"]] == ["restore"]
+    st["pending"] = []
+    st = evaluate(st, S, ok(5, 1), jobs[:50], NOW)
+    assert st["pending"] == []  # job 50 left the list and 0 returned: both already seen
+
+
+def test_seen_jobs_capped_at_500_most_recent():
+    jobs = [job(f"{i:08x}", "done") for i in range(600)]
+    st = evaluate(new_state(), S, ok(5, 1), jobs, NOW)
+    assert len(st["seen_jobs"]) == 500 and st["seen_jobs"][-1] == f"{599:08x}"
+    assert json.loads(json.dumps(st)) == st
+
+
+def test_health_last_error_is_path_free():
+    st = evaluate(new_state(), S, ok(5, 1), [], NOW)
+    for _ in range(3):
+        st = evaluate(st, S, err("cannot open /backup/hb.db"), [], NOW)
+    assert "/backup/hb.db" in st["last_error"]
+    body = health(st, S, NOW)[1]
+    assert "/backup/hb.db" not in json.dumps(body) and body["last_error"] == "HashBackup couldn't be read"
+    # a single failed check (not yet an active error) is also sanitised
+    st = evaluate(evaluate(new_state(), S, ok(5, 1), [], NOW), S, err("cannot open /backup/hb.db"), [], NOW)
+    assert "/backup/hb.db" not in json.dumps(health(st, S, NOW)[1])
+
+
+def test_health_keeps_public_messages():
+    st = evaluate(new_state(), S, {"kind": "ok", "newest": None, "error": None}, [], NOW)
+    assert health(st, S, NOW)[1]["last_error"] == "No backups yet"
+    st = evaluate(new_state(), S, {"kind": "ok", "newest": {"version": 1, "start_utc": None}, "error": None}, [], NOW)
+    assert health(st, S, NOW)[1]["last_error"] == "Couldn't read the date of the newest backup"
+    assert health(new_state(), S, NOW)[1]["last_error"] is None
