@@ -131,7 +131,8 @@
         <section class="panel fields" aria-label="Checks">
           <div class="field">
             <label for="set-name">Server name</label>
-            <input id="set-name" type="text" maxlength="64" aria-describedby="err-name">
+            <input id="set-name" type="text" maxlength="64" aria-describedby="hint-name err-name">
+            <span id="hint-name" class="field-hint">Shown in notification titles.</span>
             <span id="err-name" class="field-error" data-error-for="name"></span>
           </div>
           <div class="field">

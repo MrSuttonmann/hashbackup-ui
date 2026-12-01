@@ -502,6 +502,15 @@ function renderStatus(data) {
     kids.push(el("p", { class: "bad", text: "Active alerts: " + a.active.map((k) => ACTIVE_TEXT[k] || k).join(", ") }));
   }
   if (a.last_error) kids.push(el("p", { class: "muted", text: "Last error:" }), el("pre", { text: a.last_error }));
+  if (a.last_notify) {
+    const n = a.last_notify;
+    kids.push(el("p", { class: n.failed ? "bad" : null,
+      text: `Last notification: sent ${n.sent} · failed ${n.failed} · ${ago(n.at)}`
+        + (n.error ? ` (${n.error})` : "") }));
+  }
+  if (a.pending > 0) {
+    kids.push(el("p", { class: "bad", text: `${plural(a.pending, "notification")} waiting to be retried` }));
+  }
   if (a.last_ping) {
     kids.push(el("p", { text: a.last_ping.ok
       ? `Last ping: sent ${ago(a.last_ping.at)}`
@@ -547,7 +556,7 @@ async function showSettings() {
   if (!d.open) d.showModal();
   try {
     const data = await api("/api/alerts/settings");
-    fillSettings(data.settings || data);
+    fillSettings(data.settings);
     $("#settings-note").textContent = "";
     settingsEnabled(true);
   } catch (e) {
@@ -735,7 +744,7 @@ function sendTest(kind) {
   $("#settings-note").textContent = kind === "notify" ? "Sending test notifications…" : "Sending test pings…";
   return settingsTask(async () => {
     try {
-      const data = await post("/api/alerts/test", {});
+      const data = await post("/api/alerts/test", { kind });
       if (kind === "notify") {
         settingsUI.results = Object.fromEntries((data.targets || []).map((r) => [r.id, r]));
         renderTargets();
@@ -745,6 +754,7 @@ function sendTest(kind) {
           const span = document.querySelector(`#settings-dialog [data-ping-result="${p.which}"]`);
           if (span) span.replaceChildren(testResult(p));
         }
+        if (data.note) settingsMessage("", data.note);
       }
     } finally {
       $("#settings-note").textContent = "";

@@ -200,8 +200,9 @@ pre {
 .kv .k { font-weight: 600; }
 .bad, .field-error, .test-result.bad { color: var(--bad); }
 .test-result.ok { color: var(--ok); }
-.test-result, .field-error, .field-warn { font-size: 0.85rem; overflow-wrap: anywhere; }
+.test-result, .field-error, .field-warn, .field-hint { font-size: 0.85rem; overflow-wrap: anywhere; }
 .field-warn { color: var(--warn-ink); }
+.field-hint { color: var(--muted); }
 .field-error:empty, .test-result:empty { display: none; }
 
 fieldset.settings { border: 0; margin: 0; padding: 0; min-width: 0; }

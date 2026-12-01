@@ -65,7 +65,10 @@ def call_helper(payload, timeout=300, path=SOCKET_PATH):
     return reply
 
 
-ALERTS_DOWN = "Alerts aren't running: start the hb-alerts container."
+ALERTS_DOWN = ("Alerts aren't running: start the hb-alerts container "
+               "(it's in the current docker-compose.yml).")
+ALERTS_SLOW = "hb-alerts took too long to answer."
+TEST_KINDS = ("notify", "ping")
 
 
 def call_alerts(payload, timeout=30):
@@ -74,6 +77,8 @@ def call_alerts(payload, timeout=30):
     except HelperError as e:
         if e.status == 503:
             raise HelperError(ALERTS_DOWN, 503)
+        if e.status == 504:
+            raise HelperError(ALERTS_SLOW, 504)
         raise
 
 
@@ -460,7 +465,7 @@ def status():
     alerts = alerts_error = overdue_hours = None
     try:
         alerts = call_alerts({"cmd": "status"})
-        overdue_hours = call_alerts({"cmd": "get_settings"})["settings"].get("overdue_hours")
+        overdue_hours = alerts.get("overdue_hours")
     except HelperError as e:
         alerts, alerts_error = None, str(e)
     return jsonify(backup=backup, alerts=alerts, alerts_error=alerts_error,
@@ -469,7 +474,7 @@ def status():
 
 @app.get("/api/alerts/settings")
 def alerts_settings():
-    return jsonify(call_alerts({"cmd": "get_settings"})["settings"])
+    return jsonify(settings=call_alerts({"cmd": "get_settings"})["settings"])
 
 
 @app.post("/api/alerts/settings")
@@ -486,7 +491,10 @@ def alerts_save():
 @app.post("/api/alerts/test")
 def alerts_test():
     body = request.get_json(silent=True)
-    payload = {"cmd": "test"}
-    if isinstance(body, dict) and isinstance(body.get("target_id"), str):
+    if not isinstance(body, dict) or body.get("kind") not in TEST_KINDS:
+        raise HelperError('Say which test to send: "notify" or "ping".', 400)
+    payload = {"cmd": "test", "kind": body["kind"]}
+    if isinstance(body.get("target_id"), str):
         payload["target_id"] = body["target_id"]
-    return jsonify(call_alerts(payload, timeout=60))
+    # Each target or ping can take Apprise's/urllib's own timeout, one after another.
+    return jsonify(call_alerts(payload, timeout=120))

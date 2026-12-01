@@ -15,7 +15,7 @@ TABLE = [
     "   11   | 0 root | 2023-12-10 00:00:10 | 2023-12-10 00:01:51 | 1m 41s |  7253 |    45 MB   | 3077",
     "   12   | 0 root | 2023-12-11 00:00:09 | 2023-12-11 00:02:00 | 1m 51s |  7301 |    46 MB   | 3080",
 ]
-DOWN = HelperError("Alerts aren't running: start the hb-alerts container.", 503)
+DOWN = HelperError(webapp.ALERTS_DOWN, 503)
 
 
 @pytest.fixture
@@ -46,7 +46,8 @@ def test_status_without_alerts(client, monkeypatch):
     assert body["backup"]["error"] is None
     assert [r["version"] for r in body["backup"]["recent"]] == [12, 11]
     assert body["alerts"] is None and body["overdue_hours"] is None
-    assert "Alerts aren't running" in body["alerts_error"]
+    assert body["alerts_error"] == ("Alerts aren't running: start the hb-alerts container "
+                                    "(it's in the current docker-compose.yml).")
 
 
 def test_status_recent_capped_and_age(client, monkeypatch):
@@ -55,10 +56,16 @@ def test_status_recent_capped_and_age(client, monkeypatch):
             for v in range(1, 21)]
     lines = [TABLE[0], TABLE[1]] + rows
     monkeypatch.setattr(webapp, "call_helper", lambda *a, **k: versions_reply(lines))
-    status = {"ok": True, "status": "ok", "active": []}
-    monkeypatch.setattr(webapp, "call_alerts", lambda p, timeout=30: (
-        {"ok": True, "settings": {"overdue_hours": 36}} if p["cmd"] == "get_settings" else status))
+    status = {"ok": True, "status": "ok", "active": [], "overdue_hours": 36}
+    calls = []
+
+    def fake(p, timeout=30):
+        calls.append(p["cmd"])
+        assert p["cmd"] == "status", "the limit comes from the status reply"
+        return status
+    monkeypatch.setattr(webapp, "call_alerts", fake)
     body = client.get("/api/status", headers=AUTH).get_json()
+    assert calls == ["status"]
     assert len(body["backup"]["recent"]) == 14
     assert body["backup"]["newest"]["version"] == 20
     assert body["backup"]["newest"]["age_hours"] == pytest.approx(5.05, abs=0.1)
@@ -86,7 +93,7 @@ def test_status_helper_unreachable_still_200(client, monkeypatch):
 def test_get_settings(client, monkeypatch):
     monkeypatch.setattr(webapp, "call_alerts",
                         lambda p, timeout=30: {"ok": True, "settings": {"name": "x"}})
-    assert client.get("/api/alerts/settings", headers=AUTH).get_json() == {"name": "x"}
+    assert client.get("/api/alerts/settings", headers=AUTH).get_json() == {"settings": {"name": "x"}}
 
 
 def test_settings_save_and_errors(client, monkeypatch):
@@ -117,12 +124,26 @@ def test_settings_post_requires_header_and_object(client, monkeypatch):
 def test_alerts_test(client, monkeypatch):
     seen = []
     monkeypatch.setattr(webapp, "call_alerts", lambda p, timeout=30: (
-        seen.append((p, timeout)) or {"ok": True, "targets": [], "pings": []}))
-    assert client.post("/api/alerts/test", json={"target_id": "t1"}, headers=POST).get_json() \
-        == {"ok": True, "targets": [], "pings": []}
-    client.post("/api/alerts/test", headers=POST)
-    assert seen[0][0] == {"cmd": "test", "target_id": "t1"} and seen[0][1] == 60
-    assert seen[1][0] == {"cmd": "test"}
+        seen.append((p, timeout)) or {"ok": True, "kind": p["kind"], "targets": [], "pings": []}))
+    assert client.post("/api/alerts/test", json={"kind": "notify", "target_id": "t1"},
+                       headers=POST).get_json() == {"ok": True, "kind": "notify", "targets": [], "pings": []}
+    client.post("/api/alerts/test", json={"kind": "ping"}, headers=POST)
+    assert seen[0] == ({"cmd": "test", "kind": "notify", "target_id": "t1"}, 120)
+    assert seen[1] == ({"cmd": "test", "kind": "ping"}, 120)
+
+
+def test_alerts_test_needs_kind(client, monkeypatch):
+    monkeypatch.setattr(webapp, "call_alerts", raiser(AssertionError("must not be called")))
+    for body in (None, {}, {"kind": "all"}, {"kind": 1}, ["notify"]):
+        r = client.post("/api/alerts/test", headers=POST, **({} if body is None else {"json": body}))
+        assert r.status_code == 400 and "error" in r.get_json()
+
+
+def test_call_alerts_relabels_timeout(monkeypatch):
+    monkeypatch.setattr(webapp, "call_helper", raiser(HelperError("HashBackup took too long to answer.", 504)))
+    with pytest.raises(HelperError) as exc:
+        webapp.call_alerts({"cmd": "status"})
+    assert exc.value.status == 504 and str(exc.value) == "hb-alerts took too long to answer."
 
 
 def test_alerts_unreachable_503(client, monkeypatch):
@@ -130,5 +151,5 @@ def test_alerts_unreachable_503(client, monkeypatch):
                         raiser(HelperError("Can't reach the helper container.", 503)))  # real call_alerts wraps it
     for method, url in (("get", "/api/alerts/settings"), ("post", "/api/alerts/settings"),
                         ("post", "/api/alerts/test")):
-        r = getattr(client, method)(url, headers=POST, **({"json": {}} if method == "post" else {}))
+        r = getattr(client, method)(url, headers=POST, **({"json": {"kind": "ping"}} if method == "post" else {}))
         assert r.status_code == 503 and "Alerts aren't running" in r.get_json()["error"]
