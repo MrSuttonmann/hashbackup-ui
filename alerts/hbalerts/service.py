@@ -115,6 +115,7 @@ class Service:
         self.settings = settings.load(self.settings_path)
         self.state = _load_state(self.state_path)
         self.last_ping = None
+        self.last_notify = None
         self._check_lock = threading.Lock()
         self._settings_lock = threading.Lock()
         self._wake = threading.Event()
@@ -151,11 +152,13 @@ class Service:
                 jobs = reply["jobs"]
         now = self.clock()
         state = monitor.evaluate(self.state, cfg, result, jobs, now)
-        urls = [t["url"] for t in cfg["targets"]]
         before = len(state["pending"])
-        state = senders.send_pending(state, self.notify_factory(urls) if urls else None)
-        if urls and state["pending"]:
-            log(f"{len(state['pending'])} of {before} notification(s) not sent; will retry next check")
+        state, report = senders.send_pending(state, cfg["targets"], self.notify_factory)
+        if report["sent"] or report["failed"]:
+            self.last_notify = {"at": now.isoformat(), **report}
+        if state["pending"]:
+            log(f"{len(state['pending'])} of {before} notification(s) not delivered to every target; "
+                "will retry next check")
         self.state = state
         try:
             _write_json(self.state_path, state)
@@ -193,7 +196,8 @@ class Service:
         # text; /health keeps the sanitised form.
         body["last_error"] = state.get("last_error")
         return {**body, "active": [k for k in _ACTIVE if state.get(k)],
-                "last_ping": copy.deepcopy(self.last_ping), "pending": len(state["pending"])}
+                "last_ping": copy.deepcopy(self.last_ping),
+                "last_notify": copy.deepcopy(self.last_notify), "pending": len(state["pending"])}
 
     def get_settings(self):
         return {"settings": settings.public_view(self.settings)}

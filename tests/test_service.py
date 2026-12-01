@@ -186,7 +186,7 @@ def test_unexpected_helper_exception_is_a_failed_check(tmp_path):
     assert st["fail_count"] == 1 and "RuntimeError" in st["last_error"]
 
 
-def test_check_once_never_raises(tmp_path, capsys):
+def test_notify_factory_exception_is_contained(tmp_path, capsys):
     write_settings(tmp_path, targets=[TARGET])
 
     def factory(urls):
@@ -194,7 +194,47 @@ def test_check_once_never_raises(tmp_path, capsys):
     svc = make(tmp_path, FakeHelper(hours_ago=30), notify=factory)
     svc.check_once()
     err = capsys.readouterr().err
-    assert "hb-alerts: check failed (ValueError)" in err and "json://" not in err
+    assert "json://example.com/hook" not in err and "check failed" not in err
+    st = svc.status()
+    assert st["pending"] == 1 and st["status"] == "overdue"
+    assert st["last_notify"] == {"at": NOW.isoformat(), "sent": 0, "failed": 1, "error": "ValueError"}
+
+
+def test_last_notify_recorded(tmp_path):
+    write_settings(tmp_path, targets=[TARGET])
+    notify = FakeNotify(ok=False)
+    helper = FakeHelper(hours_ago=1)
+    svc = make(tmp_path, helper, notify)
+    svc.check_once()
+    assert svc.status()["last_notify"] is None  # nothing to send yet
+    helper.hours_ago = 30
+    svc.check_once()
+    assert svc.status()["last_notify"] == {"at": NOW.isoformat(), "sent": 0, "failed": 1,
+                                           "error": "1 target(s) failed"}
+    notify.ok = True
+    svc.check_once()
+    assert svc.status()["last_notify"] == {"at": NOW.isoformat(), "sent": 1, "failed": 0, "error": None}
+    assert "json://" not in json.dumps(svc.status())
+
+
+def test_broken_target_does_not_spam_working_one(tmp_path):
+    bad = {"id": "t2", "url": "json://broken.example/h"}
+    write_settings(tmp_path, targets=[TARGET, bad])
+    sent = []
+
+    def factory(urls):
+        def notify(title, body):
+            sent.append(urls[0])
+            return urls[0] != bad["url"]
+        return notify
+    svc = make(tmp_path, FakeHelper(hours_ago=30), notify=factory)
+    for _ in range(3):
+        svc.check_once()
+    assert sent.count(TARGET["url"]) == 1 and sent.count(bad["url"]) == 3
+    assert svc.status()["pending"] == 1
+    assert svc.save_settings({"remove_targets": ["t2"]})["saved"]
+    svc.check_once()
+    assert svc.status()["pending"] == 0 and sent.count(TARGET["url"]) == 1
 
 
 def test_unreadable_state_starts_fresh(tmp_path, capsys):
@@ -222,7 +262,7 @@ def test_status_shape(tmp_path):
     svc.check_once()
     st = svc.status()
     for key in ("status", "newest_version", "newest_backup_utc", "age_hours", "overdue_hours",
-                "last_check_utc", "last_error", "active", "last_ping", "pending"):
+                "last_check_utc", "last_error", "active", "last_ping", "last_notify", "pending"):
         assert key in st
     assert st["active"] == ["overdue"] and st["newest_version"] == 5 and st["age_hours"] == 30.0
 

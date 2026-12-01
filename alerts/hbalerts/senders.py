@@ -25,10 +25,16 @@ def _log(msg):
     print(f"hb-alerts: {msg}", file=sys.stderr, flush=True)
 
 
+def new_apprise():
+    """An Apprise instance that keeps its persistent store in memory, so it
+    never writes under ~ (hb-alerts has a read-only root and no home)."""
+    return apprise.Apprise(asset=apprise.AppriseAsset(storage_mode="memory"))
+
+
 def apprise_notifier(urls):
     def notify(title, body):
         try:
-            ap = apprise.Apprise()
+            ap = new_apprise()
             loaded = 0
             for url in urls:
                 if ap.add(url):
@@ -45,22 +51,62 @@ def apprise_notifier(urls):
     return notify
 
 
-def send_pending(state, notify):
-    """Send queued events oldest first; stop at the first failure.
+def _sent_to(event):
+    ids = event.get("sent_to")
+    if not isinstance(ids, list):
+        return []
+    return [i for i in ids if isinstance(i, str)]
 
-    ``notify is None`` means no targets are configured: events are dropped.
+
+def send_pending(state, targets, notify_factory):
+    """Deliver queued events to each target that hasn't had them yet.
+
+    ``targets`` is the current list of {"id", "url"}; ``notify_factory([url])``
+    returns notify(title, body) -> bool, one Apprise instance per target, so
+    success is known per target. Each event records the target ids it reached
+    in ``sent_to`` and is done once every *current* target has it (targets
+    removed from settings no longer count). A target that fails is not tried
+    again in this pass, so it gets events in order and a broken target costs
+    one timeout per check, while the other targets still get later events.
+
+    No targets: pending events are dropped. Returns (new state, report) where
+    report is {"sent": deliveries, "failed": failed attempts, "error": str|None}.
     """
     out = copy.deepcopy(state)
-    if notify is None:
+    report = {"sent": 0, "failed": 0, "error": None}
+    if not targets:
         out["pending"] = []
-        return out
-    pending = out.get("pending", [])
-    while pending:
-        event = pending[0]
-        if not notify(event["title"], event["body"]):
-            break
-        pending.pop(0)
-    return out
+        return out, report
+    current = [t["id"] for t in targets]
+    notifiers, broken, exc_name = {}, set(), None
+    remaining = []
+    for event in out.get("pending", []):
+        if not isinstance(event, dict):
+            continue
+        done = [i for i in _sent_to(event) if i in current]
+        for t in targets:
+            if t["id"] in done or t["id"] in broken:
+                continue
+            try:
+                if t["id"] not in notifiers:
+                    notifiers[t["id"]] = notify_factory([t["url"]])
+                ok = bool(notifiers[t["id"]](event.get("title", ""), event.get("body", "")))
+            except Exception as exc:  # noqa: BLE001 - one target must not stop the rest
+                _log(f"notification to {redact(t['url'])} failed ({type(exc).__name__})")
+                exc_name, ok = type(exc).__name__, False
+            if ok:
+                done.append(t["id"])
+                report["sent"] += 1
+            else:
+                broken.add(t["id"])
+                report["failed"] += 1
+        event["sent_to"] = done
+        if not all(i in done for i in current):
+            remaining.append(event)
+    out["pending"] = remaining
+    if broken:
+        report["error"] = exc_name or f"{len(broken)} target(s) failed"
+    return out, report
 
 
 def ping_url_for(state, settings, result_kind):

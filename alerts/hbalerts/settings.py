@@ -30,8 +30,8 @@ class SettingsError(Exception):
 
 
 def apprise_valid(url):
-    import apprise
-    return bool(apprise.Apprise().add(url))
+    from .senders import new_apprise  # imports apprise; only needed when adding targets
+    return bool(new_apprise().add(url))
 
 
 def _to_int(value):

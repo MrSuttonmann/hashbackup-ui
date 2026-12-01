@@ -17,48 +17,108 @@ def state_with(*titles):
     return {**new_state(), "pending": [ev(t) for t in titles]}
 
 
+A = {"id": "aaaa", "url": "json://a.example/x"}
+B = {"id": "bbbb", "url": "json://b.example/x"}
+
+
+class Factory:
+    """notify_factory fake: records (url, title) per attempt; `failing` urls return False."""
+
+    def __init__(self, failing=()):
+        self.failing, self.calls = set(failing), []
+
+    def __call__(self, urls):
+        assert len(urls) == 1, "one Apprise instance per target"
+
+        def notify(title, body):
+            self.calls.append((urls[0], title))
+            return urls[0] not in self.failing
+        return notify
+
+
 def test_failed_send_retried_once():
     st = state_with("t")
-    calls = []
-    st = senders.send_pending(st, lambda t, b: calls.append(t) or False)
+    f = Factory(failing={A["url"]})
+    st, rep = senders.send_pending(st, [A], f)
+    assert len(st["pending"]) == 1 and rep == {"sent": 0, "failed": 1, "error": "1 target(s) failed"}
+    f.failing.clear()
+    st, rep = senders.send_pending(st, [A], f)
+    assert st["pending"] == [] and rep == {"sent": 1, "failed": 0, "error": None}
+    st, rep = senders.send_pending(st, [A], f)
+    assert len(f.calls) == 2 and rep == {"sent": 0, "failed": 0, "error": None}
+
+
+def test_working_target_gets_each_event_once_while_other_keeps_failing():
+    st = state_with("one")
+    f = Factory(failing={B["url"]})
+    for _ in range(3):
+        st, _ = senders.send_pending(st, [A, B], f)
+    assert [c for c in f.calls if c[0] == A["url"]] == [(A["url"], "one")]
+    assert len([c for c in f.calls if c[0] == B["url"]]) == 3
+    assert st["pending"][0]["sent_to"] == ["aaaa"]
+
+
+def test_removing_broken_target_lets_event_complete():
+    st = state_with("one")
+    f = Factory(failing={B["url"]})
+    st, _ = senders.send_pending(st, [A, B], f)
     assert len(st["pending"]) == 1
-    st = senders.send_pending(st, lambda t, b: calls.append(t) or True)
-    assert st["pending"] == []
-    st = senders.send_pending(st, lambda t, b: calls.append(t) or True)
-    assert len(calls) == 2
+    st, rep = senders.send_pending(st, [A], f)
+    assert st["pending"] == [] and rep["sent"] == 0 and rep["failed"] == 0
+    assert len([c for c in f.calls if c[0] == A["url"]]) == 1
 
 
-def test_stops_at_first_failure_keeps_order():
-    st = state_with("one", "two")
-    calls = []
-    out = senders.send_pending(st, lambda t, b: calls.append(t) or False)
-    assert calls == ["one"]
-    assert [e["title"] for e in out["pending"]] == ["one", "two"]
-
-
-def test_sends_in_order_and_removes_sent_before_failure():
+def test_no_head_of_line_blocking_and_order_kept():
     st = state_with("one", "two", "three")
-    calls = []
+    f = Factory(failing={B["url"]})
+    st, rep = senders.send_pending(st, [A, B], f)
+    assert [t for u, t in f.calls if u == A["url"]] == ["one", "two", "three"]
+    # A broken target is tried once per pass, not once per event.
+    assert [t for u, t in f.calls if u == B["url"]] == ["one"]
+    assert [e["title"] for e in st["pending"]] == ["one", "two", "three"]
+    assert all(e["sent_to"] == ["aaaa"] for e in st["pending"])
+    assert rep == {"sent": 3, "failed": 1, "error": "1 target(s) failed"}
+    f.failing.clear()
+    st, _ = senders.send_pending(st, [A, B], f)
+    assert st["pending"] == []
+    assert [t for u, t in f.calls if u == B["url"]] == ["one", "one", "two", "three"]
 
-    def notify(t, b):
-        calls.append(t)
-        return t != "two"
 
-    out = senders.send_pending(st, notify)
-    assert calls == ["one", "two"]
-    assert [e["title"] for e in out["pending"]] == ["two", "three"]
+def test_new_target_receives_still_pending_event():
+    st = state_with("one")
+    f = Factory(failing={B["url"]})
+    st, _ = senders.send_pending(st, [A, B], f)
+    C = {"id": "cccc", "url": "json://c.example/x"}
+    st, _ = senders.send_pending(st, [A, C], f)
+    assert st["pending"] == [] and (C["url"], "one") in f.calls
+
+
+def test_legacy_event_without_sent_to_and_garbage_sent_to():
+    st = {**new_state(), "pending": [ev("old"), {**ev("bad"), "sent_to": "nope"}]}
+    st, _ = senders.send_pending(st, [A], Factory())
+    assert st["pending"] == []
+
+
+def test_factory_exception_is_a_failed_target_without_url(capsys):
+    def boom(urls):
+        raise RuntimeError("leak " + urls[0])
+    st, rep = senders.send_pending(state_with("one"), [A], boom)
+    assert len(st["pending"]) == 1 and rep == {"sent": 0, "failed": 1, "error": "RuntimeError"}
+    err = capsys.readouterr().err
+    assert err.startswith("hb-alerts:") and A["url"] not in err and "leak" not in err
 
 
 def test_send_pending_does_not_mutate_input():
     st = state_with("one")
     before = copy.deepcopy(st)
-    out = senders.send_pending(st, lambda t, b: True)
+    out, _ = senders.send_pending(st, [A], Factory())
     assert st == before
     assert out["pending"] == []
 
 
 def test_no_targets_drops_pending():
-    assert senders.send_pending(state_with("t"), None)["pending"] == []
+    out, rep = senders.send_pending(state_with("t"), [], Factory())
+    assert out["pending"] == [] and rep == {"sent": 0, "failed": 0, "error": None}
 
 
 def test_ping_url_for():
@@ -201,7 +261,7 @@ def test_apprise_notifier_exception_returns_false(monkeypatch, capsys):
 
 def test_apprise_notifier_reports_apprise_result(monkeypatch):
     class FakeApprise:
-        def __init__(self):
+        def __init__(self, asset=None):
             self.urls = []
 
         def add(self, u):
@@ -228,7 +288,7 @@ def test_apprise_unparseable_url_not_leaked(capsys, caplog):
 
 def test_apprise_skips_bad_target_but_sends_to_good(monkeypatch, capsys):
     class FakeApprise:
-        def __init__(self):
+        def __init__(self, asset=None):
             self.urls = []
 
         def add(self, u):
@@ -251,6 +311,9 @@ def test_apprise_skips_bad_target_but_sends_to_good(monkeypatch, capsys):
 
 def test_apprise_no_target_loads_returns_false(monkeypatch):
     class FakeApprise:
+        def __init__(self, asset=None):
+            pass
+
         def add(self, u):
             return False
 
@@ -259,3 +322,27 @@ def test_apprise_no_target_loads_returns_false(monkeypatch):
 
     monkeypatch.setattr(senders.apprise, "Apprise", FakeApprise)
     assert senders.apprise_notifier(["bad://a", "bad://b"])("t", "b") is False
+
+
+def test_apprise_uses_in_memory_storage(monkeypatch):
+    seen = []
+
+    class FakeApprise:
+        def __init__(self, asset=None):
+            seen.append(asset)
+
+        def add(self, u):
+            return True
+
+        def notify(self, title, body):
+            return True
+
+    monkeypatch.setattr(senders.apprise, "Apprise", FakeApprise)
+    assert senders.apprise_notifier(["json://x.example"])("t", "b") is True
+    assert len(seen) == 1 and seen[0] is not None
+    assert seen[0].storage_mode == senders.apprise.PersistentStoreMode.MEMORY
+
+
+def test_real_apprise_instance_is_memory_backed():
+    ap = senders.new_apprise()
+    assert ap.asset.storage_mode == senders.apprise.PersistentStoreMode.MEMORY

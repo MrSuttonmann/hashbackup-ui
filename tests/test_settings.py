@@ -136,3 +136,20 @@ def test_load_falls_back_per_key_and_drops_bad_targets(tmp_path, capsys):
     public_view(s)
     p.write_text(json.dumps({"targets": "x"}))
     assert load(str(p))["targets"] == []
+
+
+def test_apprise_valid_uses_in_memory_storage(monkeypatch):
+    import apprise
+    from hbalerts.settings import apprise_valid
+    seen = []
+
+    class FakeApprise:
+        def __init__(self, asset=None):
+            seen.append(asset)
+
+        def add(self, url):
+            return url.startswith("json://")
+
+    monkeypatch.setattr(apprise, "Apprise", FakeApprise)
+    assert apprise_valid("json://x.example") is True and apprise_valid("nope") is False
+    assert all(a is not None and a.storage_mode == apprise.PersistentStoreMode.MEMORY for a in seen)
